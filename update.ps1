@@ -63,6 +63,16 @@ Write-Host "[4/5] Restarting API server (port $Port)..." -ForegroundColor Cyan
 $apiScript = Join-Path $ScriptDir 'api_server.py'
 if (-not (Test-Path $apiScript)) { throw "api_server.py not found: $apiScript" }
 
+# 부팅 작업(Watcher-Startup)이 5분마다 포트를 본다. 옛 서버를 죽인 직후의 빈틈에
+# 그것이 끼어들면 **같은 API 가 두 벌 뜬다.** 그 구간 동안만 잠금 파일을 둔다
+# (deploy/start-services.ps1 이 보고 비켜난다). 아래 블록은 finally 로 잠금을
+# 걷으려고 try 로 감쌌다 — 들여쓰기는 일부러 그대로 두었다.
+$LogDir = Join-Path $ScriptDir 'logs'
+New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
+$Lock = Join-Path $LogDir 'updating.lock'
+Set-Content -Path $Lock -Value $PID
+try {
+
 # ⚠️ 포트 기준 종료만으로는 부족하다.
 # 윈도우의 SO_REUSEADDR 은 이미 LISTEN 중인 포트를 가로채는 것까지 허용해서
 # api_server 프로세스가 같은 포트에 여러 개 공존할 수 있고, Get-NetTCPConnection 에는
@@ -114,6 +124,9 @@ if (-not $check) {
     throw "API server NOT listening on $Port - 기동 실패. 다음으로 원인 확인: python `"$apiScript`""
 }
 Write-Host "  New API server started (port $Port)" -ForegroundColor Green
+} finally {
+    Remove-Item $Lock -ErrorAction SilentlyContinue
+}
 
 Write-Host '[5/5] 배포 검증...' -ForegroundColor Cyan
 # 살아있는 서버가 정말 최신 코드인지 확인한다.
@@ -147,6 +160,14 @@ if ($body -match 'task not found') {
             Get-CimInstance Win32_Process -Filter "ProcessId=$_" |
                 Select-Object ProcessId, CreationDate, CommandLine | Format-List
         }
+}
+
+# 여기서 띄운 API 는 이 창이 띄운 것이다. 부팅 작업이 없으면 **재부팅하면 API 가
+# 올라오지 않는다** — 화면은 뜨고 저장만 안 되는 채로 (2026-12-06 사무실 이전 때).
+if (-not (Get-ScheduledTask -TaskName 'Watcher-Startup' -ErrorAction SilentlyContinue)) {
+    Write-Host ''
+    Write-Host '  WARNING: 부팅 시 자동 기동(Watcher-Startup)이 등록되어 있지 않습니다.' -ForegroundColor Yellow
+    Write-Host '           한 번만:  .\deploy\register-tasks.ps1' -ForegroundColor Yellow
 }
 
 Write-Host ''

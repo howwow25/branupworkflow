@@ -1,0 +1,89 @@
+"""배포가 띄운 API 와 **재부팅이 띄운 API 가 같게** 도는가.
+
+API 를 띄우는 길이 둘이다.
+
+    update.ps1                    배포할 때 (관리자 창)
+    deploy/start-services.ps1     부팅 시 · 5분마다 (Watcher-Startup 작업)
+
+두 길이 다른 값을 쓰면 **재부팅한 날만** 다르게 돈다. 가장 나쁜 것이 데이터
+폴더다 — `BRANUP_DATA_DIR` 이 어긋나면 API 가 빈 DB 를 읽어 업무가 전부 사라진
+것처럼 보인다(update.ps1 의 「환경변수」 주석). 재부팅은 드물어서, 어긋난 것을
+아는 날이 사고 나는 날이다. 그래서 글자로 견준다.
+
+PowerShell 을 여기서 돌리지는 않는다 — 시험이 도는 곳(개발 PC·배포 중 서버)에서
+작업을 등록하거나 서버를 띄우면 안 된다.
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+UPDATE = (ROOT / "update.ps1").read_text(encoding="utf-8-sig")
+START = (ROOT / "deploy" / "start-services.ps1").read_text(encoding="utf-8-sig")
+REGISTER = (ROOT / "deploy" / "register-tasks.ps1").read_text(encoding="utf-8-sig")
+
+
+def _default(script: str, var: str) -> str:
+    """`if (-not $env:VAR) { $env:VAR = '값' }` 의 값."""
+    m = re.search(r"if \(-not \$env:%s\) \{ \$env:%s = '([^']*)' \}" % (var, var), script)
+    assert m, f"{var} 기본값을 못 찾았다"
+    return m.group(1)
+
+
+def test_데이터_폴더가_같다():
+    # 둘 다 「스크립트 폴더\data」 로 **무조건** 고정한다 — 비어 있을 때만 채우는 것이
+    # 아니다. 셸에 다른 값이 남아 있어도 그 값을 쓰지 않는다.
+    assert "$env:BRANUP_DATA_DIR = Join-Path $ScriptDir 'data'" in UPDATE
+    assert "$env:BRANUP_DATA_DIR = Join-Path $Root 'data'" in START
+    # start-services 의 $Root 는 deploy 의 한 칸 위 = update.ps1 의 $ScriptDir 이다.
+    assert "$Root = Split-Path -Parent $PSScriptRoot" in START
+
+
+def test_포트와_API_주소_기본값이_같다():
+    for var in ("BRANUP_API_PORT", "BRANUP_API_BASE"):
+        assert _default(UPDATE, var) == _default(START, var), var
+
+
+def test_띄우는_파일이_같다():
+    assert "Join-Path $ScriptDir 'api_server.py'" in UPDATE
+    assert "Join-Path $Root 'api_server.py'" in START
+
+
+def test_잠금_파일_자리가_같다():
+    """배포가 옛 서버를 죽인 빈틈에 감시가 끼어들면 API 가 두 벌 뜬다. 두 쪽이 같은
+    파일을 봐야 비켜난다."""
+    assert "Join-Path $ScriptDir 'logs'" in UPDATE and "'updating.lock'" in UPDATE
+    assert "Join-Path $Root 'logs'" in START and "'updating.lock'" in START
+    # 배포가 실패해도 잠금을 걷는다 — 남으면 20분 동안 감시가 꺼진다.
+    assert re.search(r"\} finally \{\s*Remove-Item \$Lock", UPDATE)
+
+
+def test_작업_이름이_같다():
+    name = re.search(r"\$TaskName = '([^']+)'", REGISTER).group(1)
+    assert name == "Watcher-Startup"
+    assert f"Get-ScheduledTask -TaskName '{name}'" in UPDATE, "배포 끝의 확인이 다른 이름을 본다"
+
+
+def test_부팅_작업은_SYSTEM_이_아니라_등록한_계정으로_돈다():
+    """지금까지 API 는 관리자 계정의 환경(Anaconda python, TELEGRAM_*)으로 떠 왔다.
+    SYSTEM 으로 돌리면 재부팅한 날만 다른 파이썬·다른 환경변수로 돈다."""
+    assert "-LogonType S4U" in REGISTER
+    assert "'SYSTEM'" not in REGISTER
+    # 파이썬은 등록할 때 찾은 절대경로를 넘긴다.
+    assert "-Python `\"$python`\"" in REGISTER
+
+
+def test_한글이_든_ps1_은_BOM_으로_시작한다():
+    """Windows PowerShell 5.1 은 BOM 없는 UTF-8 을 cp949 로 읽어 한글 문자열이
+    깨진다. 부팅 작업은 `$PSHOME` 의 실행 파일로 돌아서 5.1 일 수 있다."""
+    for p in (ROOT / "update.ps1", ROOT / "deploy" / "start-services.ps1",
+              ROOT / "deploy" / "register-tasks.ps1"):
+        assert p.read_bytes().startswith(b"\xef\xbb\xbf"), p.name
+
+
+def test_로그는_저장소와_웹에_나가지_않는다():
+    """logs/ 는 웹이 내주는 폴더 안에 생긴다."""
+    assert re.search(r"^logs/$", (ROOT / ".gitignore").read_text(encoding="utf-8"), re.M)
+    conf = (ROOT / "apache-branup-watcher.conf").read_text(encoding="utf-8")
+    assert "|logs|" in conf

@@ -22,3 +22,6 @@ index.html
 # 도구가 만드는 폴더
 .claude/
 .gstack/
+
+# 부팅 작업·배포가 남기는 API 로그와 잠금 파일 (deploy/start-services.ps1)
+logs/
