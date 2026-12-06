@@ -82,6 +82,18 @@ def test_한글이_든_ps1_은_BOM_으로_시작한다():
         assert p.read_bytes().startswith(b"\xef\xbb\xbf"), p.name
 
 
+def test_배포의_git_은_사람에게_묻지_못한다():
+    """2026-12-06: fetch 뒤 자동 정리가 윈도 파일 잠금에 막혀 「Should I try again?」
+    을 묻고 배포가 그 자리에서 멈췄다 — API 는 옛 코드로 남았다. 자동 정리를 끄고
+    빈 입력을 주어 터미널을 못 보게 한다 (portal/update.ps1 과 같은 방식)."""
+    assert "git config --local gc.auto 0" in UPDATE
+    assert "'' | & git -c gc.auto=0 -c maintenance.auto=false @GitArgs" in UPDATE
+    # fetch · reset 이 맨 git 으로 다시 불리면 안 된다.
+    for cmd in ("fetch", "reset"):
+        assert not re.search(rf"^\s*git {cmd}\b", UPDATE, re.M), f"맨 git {cmd} 가 남았다"
+        assert re.search(rf"^\s*Invoke-Git {cmd}\b", UPDATE, re.M), f"Invoke-Git {cmd} 가 없다"
+
+
 def test_로그는_저장소와_웹에_나가지_않는다():
     """logs/ 는 웹이 내주는 폴더 안에 생긴다."""
     assert re.search(r"^logs/$", (ROOT / ".gitignore").read_text(encoding="utf-8"), re.M)

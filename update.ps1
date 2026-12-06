@@ -34,11 +34,27 @@ Write-Host "  BRANUP_DATA_DIR = $(if ($env:BRANUP_DATA_DIR) { $env:BRANUP_DATA_D
 Write-Host "  BRANUP_API_PORT = $env:BRANUP_API_PORT"
 Write-Host "  BRANUP_API_BASE = $env:BRANUP_API_BASE"
 
+# ── git 을 **절대 사람에게 묻지 못하게** 실행한다 (portal/update.ps1 과 같다) ──
+#
+# 2026-12-06: `git fetch` 뒤 자동 정리(gc)가 옛 pack 을 지우려다 윈도 파일 잠금에
+# 막혀 "Unlink of file ... failed. Should I try again? (y/n)" 을 물었다. 배포가 그
+# 자리에서 멈추고 **API 는 옛 코드로 남는다.** 이 물음은 실패보다 나쁘다 — 실패는
+# 끝나기라도 하지만, 이건 답을 기다리며 서 있다.
+#
+# 자동 정리를 끄고(저장소에 한 번 적어 두고, 명령마다 한 번 더), 빈 입력을 파이프로
+# 주어 git 이 터미널을 못 보게 한다. 묻지 못하면 git 은 「아니오」 로 넘어간다.
+git config --local gc.auto 0
+git config --local maintenance.auto false
+function Invoke-Git {
+    param([Parameter(ValueFromRemainingArguments = $true)] [string[]] $GitArgs)
+    '' | & git -c gc.auto=0 -c maintenance.auto=false @GitArgs
+}
+
 Write-Host '[1/5] Pulling latest from GitHub...' -ForegroundColor Cyan
-git fetch origin
+Invoke-Git fetch origin
 if ($LASTEXITCODE -ne 0) { throw 'git fetch failed' }
 
-git reset --hard origin/main
+Invoke-Git reset --hard origin/main
 if ($LASTEXITCODE -ne 0) { throw 'git reset failed' }
 Write-Host "  now at: $(git log --oneline -1)"
 
