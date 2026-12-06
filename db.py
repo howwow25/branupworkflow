@@ -20,9 +20,38 @@ DATA_DIR = os.environ.get("BRANUP_DATA_DIR",
 DB_PATH = Path(DATA_DIR) / "db" / "branup.db"
 
 
+def _clock() -> datetime:
+    return datetime.now(timezone(timedelta(hours=9)))
+
+
+# ── 기록 시각은 늘 앞의 것보다 뒤 ───────────────────────
+#
+# 윈도 서버의 시계는 **약 15.6ms 마다** 바뀐다. 그 안에 쌓인 기록은 같은 시각을
+# 받고, 그러면 둘이 망가진다 (tests/test_clock.py, 2026-12-06 서버 배포에서 깨짐):
+#
+#   순서        `ORDER BY created_at, id` 의 id 가 무작위라 「완료」 가 「등록」 앞에 온다
+#   포털 알림   포털은 「본 시각 **보다 뒤**」 를 읽어 간다(`events_since`). 같은
+#               시각의 다음 기록은 영영 안 읽혀 알림이 빠진다
+#
+# 개발 PC 에서는 크롬 같은 프로그램이 시계를 1ms 로 당겨 두어 드러나지 않았다.
+#
+# 같은 값이 오면 1µs 뒤로 민다. 시계가 잠깐 뒤로 가도(NTP) 앞서지 않는다.
+# **한 프로세스 안에서만** 지킨다 — 쓰는 곳은 사실상 api_server 하나다.
+#
+# 소수점은 **늘 여섯 자리**로 쓴다. `isoformat()` 은 마이크로초가 0 이면 소수점을
+# 빼서, 같은 초의 두 값을 글자로 견줄 때(DB 는 글자로 정렬한다) 자리가 어긋난다.
+_last_ts: Optional[datetime] = None
+_TS_LOCK = threading.Lock()
+
+
 def now_iso():
-    KST = timezone(timedelta(hours=9))
-    return datetime.now(KST).isoformat()
+    global _last_ts
+    with _TS_LOCK:
+        now = _clock()
+        if _last_ts is not None and now <= _last_ts:
+            now = _last_ts + timedelta(microseconds=1)
+        _last_ts = now
+    return now.isoformat(timespec="microseconds")
 
 
 # ── 쓰기는 한 번에 하나씩 ────────────────────────────────
