@@ -189,23 +189,86 @@ def _parse_date(s):
         return None
 
 
+def start_cell(t):
+    """표의 「착수」 칸. 없으면 「—」 — 비워 두면 자료가 빠진 것처럼 보인다."""
+    s = (t.get("start_at") or "")[:10]
+    return s or "—"
+
+
+# ── 프로젝트 ─────────────────────────────────────────
+#
+# 프로젝트 머리에 **기간이 기준 주와 어떤 관계인지**를 적는다. 장기 프로젝트는
+# 이번 주에 마감하는 업무가 없어도 이번 주에 진행 중이다 — 그것이 안 보이면
+# 리포트가 「이번 주에 이 프로젝트는 아무 일도 없다」 로 읽힌다 (2026-12-06).
+
+def project_span(proj, ws_date, we_date, today):
+    """프로젝트 기간과 기준 주의 관계를 한 마디로."""
+    start = _parse_date(proj.get("start_date"))
+    end = _parse_date(proj.get("expected_end_date"))
+    if proj.get("status") == "완료":
+        return "✅ 완료된 프로젝트"
+    if not ws_date or not we_date:
+        return ""
+    if end and end < today:
+        return f"⚠️ 종료 예정일 지남 (D+{(today - end).days})"
+    if start and start > we_date:
+        return "⏳ 기준 주 이후 착수 예정"
+    if (start is None or start <= we_date) and (end is None or end >= ws_date):
+        return "🔄 기준 주 진행 중"
+    return ""
+
+
+def project_header(lines, proj, ptasks, ws_date, we_date, today, level="##"):
+    """프로젝트 머리. 상태·기간·기준 주 관계·진척·설명."""
+    title = proj.get("title", "이름없음")
+    status = proj.get("status", "?")
+    start = (proj.get("start_date") or "")[:10] or "?"
+    end = (proj.get("expected_end_date") or "")[:10] or "?"
+    span = project_span(proj, ws_date, we_date, today)
+    done = sum(1 for t in ptasks if t.get("status") == "완료")
+
+    lines.append(f"{level} 📁 {title}")
+    head = f"**상태:** {status} | **기간:** {start} ~ {end}"
+    if span:
+        head += f" | **기준 주:** {span}"
+    lines.append(head + "  ")
+    lines.append(f"**업무:** {len(ptasks)}건 (완료 {done}건)  ")
+    desc = (proj.get("description") or "").strip()
+    if desc:
+        # 여러 줄이어도 인용 한 덩어리로 — 줄마다 `>` 를 붙인다.
+        lines.append("")
+        lines.extend("> " + ln if ln.strip() else ">" for ln in desc.splitlines())
+    lines.append("")
+
+
 def week_bucket(t, ws_date, we_date, today):
     """
     업무 하나를 리포트 섹션 하나로 분류한다.
 
-    completed      기준 주에 완료        → ✅ 기준 주 완료
-    prev_completed 기준 주 밖에서 완료   → 표에서 제외 (요약 통계에만 집계)
-    delayed        미완료 · 마감 지남    → ⚠️ 지연 업무
-    this_week      미완료 · 기준 주 마감 → 🔄 이번주 진행중
-    next_week      미완료 · 그 다음 주   → 📅 다음주 예정
-    long_term      그 이후 + 마감 미정   → 🗓 장기 과제
+    completed      기준 주에 완료                  → ✅ 기준 주 완료
+    prev_completed 기준 주 밖에서 완료             → 표에서 제외 (요약 통계에만 집계)
+    delayed        미완료 · 마감 지남              → ⚠️ 지연 업무
+    this_week      미완료 · **기준 주에 걸친다**   → 🔄 이번주 진행중
+    next_week      미완료 · 그 다음 주에 시작/마감 → 📅 다음주 예정
+    long_term      그 이후 + 마감 미정             → 🗓 장기 과제
 
     '이번주/다음주'는 오늘이 아니라 사용자가 고른 **기준 주**를 축으로 삼는다.
     지난 주를 기준으로 뽑아도 구간이 밀리지 않게 하기 위함이다.
+
+    ## 마감만 보지 않고 **기간**으로 본다 (2026-12-06)
+
+    예전에는 마감일만 보았다. 그래서 2주 전에 착수해 3주 뒤에 끝나는 업무는
+    「장기 과제」로 가고, 「이번주 진행중」 에는 *이번주 마감 예정 업무가
+    없습니다* 가 찍혔다 — 이 리포트를 읽은 쪽(사람이든 AI 분석이든)은 **이번주에
+    한 일이 없다**고 결론 냈다. 장기 업무를 맡은 사람일수록 그렇게 보인다.
+
+    이제 **착수일이 기준 주 끝 이전이면** 마감이 뒤여도 이번주 진행중이다.
+    착수일이 없는 업무는 알 수 없으므로 예전처럼 마감으로 가른다 — 지어내지 않는다.
     """
     status = t.get("status", "")
     due_date = _parse_date(t.get("due_at"))
     closed_date = _parse_date(t.get("closed_at"))
+    start_date = _parse_date(t.get("start_at"))
 
     if status == "완료":
         if closed_date and ws_date and we_date and ws_date <= closed_date <= we_date:
@@ -214,14 +277,18 @@ def week_bucket(t, ws_date, we_date, today):
 
     if due_date and due_date < today:
         return "delayed"
-    if not due_date:
-        return "long_term"          # 마감 미정도 장기 과제로 묶어 눈에 띄게 한다
     if we_date is None:
         # 기준 주 파싱 실패 시 오늘이 속한 주로 대체
         we_date = today + timedelta(days=6 - today.weekday())
-    if due_date <= we_date:
-        return "this_week"
-    if due_date <= we_date + timedelta(days=7):
+    if due_date and due_date <= we_date:
+        return "this_week"          # 기준 주까지 마감 (예전 규칙 그대로)
+    if start_date and start_date <= we_date:
+        return "this_week"          # 마감은 뒤지만 이미 착수했다 — 기준 주에 걸친다
+    # 여기부터는 기준 주에 걸치지 않는다. **먼저 오는 날**(착수 또는 마감)로 가른다.
+    first = min(d for d in (start_date, due_date) if d) if (start_date or due_date) else None
+    if first is None:
+        return "long_term"          # 착수·마감 모두 미정 — 장기 과제로 묶어 눈에 띄게 한다
+    if first <= we_date + timedelta(days=7):
         return "next_week"
     return "long_term"
 
@@ -261,11 +328,11 @@ def render_task_sections(lines, groups, ws_date, we_date):
     lines.append("### ✅ 기준 주 완료")
     lines.append("")
     if groups["completed"]:
-        lines.append("| 우선 | # | 제목 | 완료일 | 평가 |")
-        lines.append("|---|---|---|---|---|")
+        lines.append("| 우선 | # | 제목 | 착수 | 완료일 | 평가 |")
+        lines.append("|---|---|---|---|---|---|")
         for t in groups["completed"]:
             closed = (t.get("closed_at") or "")[:10]
-            lines.append(f"| {prio_cell(t)} | #{num(t)} | {t.get('title', '')} | {closed} | {ev(t)} |")
+            lines.append(f"| {prio_cell(t)} | #{num(t)} | {t.get('title', '')} | {start_cell(t)} | {closed} | {ev(t)} |")
     else:
         lines.append("*기준 주에 완료된 업무가 없습니다.*")
     lines.append("")
@@ -273,29 +340,40 @@ def render_task_sections(lines, groups, ws_date, we_date):
     lines.append("### ⚠️ 지연 업무")
     lines.append("")
     if groups["delayed"]:
-        lines.append("| 우선 | # | 제목 | 마감 | 지연일 | 평가 |")
-        lines.append("|---|---|---|---|---|---|")
+        lines.append("| 우선 | # | 제목 | 착수 | 마감 | 지연일 | 평가 |")
+        lines.append("|---|---|---|---|---|---|---|")
         for t in groups["delayed"]:
             due = (t.get("due_at") or "")[:10]
             dd = dday(t.get("due_at"))
-            lines.append(f"| {prio_cell(t)} | #{num(t)} | {t.get('title', '')} | {due} | D+{abs(dd)} | {ev(t)} |")
+            lines.append(f"| {prio_cell(t)} | #{num(t)} | {t.get('title', '')} | {start_cell(t)} | {due} | D+{abs(dd)} | {ev(t)} |")
     else:
         lines.append("*지연된 업무가 없습니다.* 👍")
     lines.append("")
 
-    for key, heading, empty_note in (
-        ("this_week", "### 🔄 이번주 진행중", "*이번주 마감 예정 업무가 없습니다.*"),
-        ("next_week", "### 📅 다음주 예정",   "*다음주 마감 예정 업무가 없습니다.*"),
-        ("long_term", "### 🗓 장기 과제",     "*장기 과제가 없습니다.*"),
+    # 「이번주」 가 **마감**이 아니라 **기간**이라는 것을 표 위에 적는다. 안 적으면
+    # 읽는 쪽이 예전처럼 "이번주 마감" 으로 읽고, 마감이 다음 달인 업무가 왜 여기
+    # 있는지 헷갈린다.
+    for key, heading, note, empty_note in (
+        ("this_week", "### 🔄 이번주 진행중",
+         "*기준 주까지 마감이거나, 이미 착수해 기준 주에 걸쳐 진행 중인 업무입니다 (장기 업무 포함).*",
+         "*기준 주에 걸친 업무가 없습니다.*"),
+        ("next_week", "### 📅 다음주 예정",
+         "*다음 주에 착수하거나 마감하는 업무입니다.*",
+         "*다음주 예정 업무가 없습니다.*"),
+        ("long_term", "### 🗓 장기 과제",
+         "*그 이후에 착수하거나 마감하는 업무, 그리고 착수·마감이 모두 미정인 업무입니다.*",
+         "*장기 과제가 없습니다.*"),
     ):
         lines.append(heading)
         lines.append("")
         if groups[key]:
-            lines.append("| 우선 | # | 제목 | 마감 | D-Day | 평가 |")
-            lines.append("|---|---|---|---|---|---|")
+            lines.append(note)
+            lines.append("")
+            lines.append("| 우선 | # | 제목 | 착수 | 마감 | D-Day | 평가 |")
+            lines.append("|---|---|---|---|---|---|---|")
             for t in groups[key]:
                 due = (t.get("due_at") or "")[:10] if t.get("due_at") else ""
-                lines.append(f"| {prio_cell(t)} | #{num(t)} | {t.get('title', '')} | {due} | {dday_label(dday(t.get('due_at')))} | {ev(t)} |")
+                lines.append(f"| {prio_cell(t)} | #{num(t)} | {t.get('title', '')} | {start_cell(t)} | {due} | {dday_label(dday(t.get('due_at')))} | {ev(t)} |")
         else:
             lines.append(empty_note)
         lines.append("")
@@ -352,13 +430,22 @@ def generate_report(payload: dict) -> dict:
     lines.append(f"# 📊 {assignee} 주간리포트")
     lines.append(f"**기준 주:** {week_start} ~ {week_end}  ")
     lines.append(f"**생성일:** {now_str}  ")
-    lines.append(f"**전체 업무:** {len(tasks)}건 | **프로젝트:** {len(proj_tasks)}개 | **미지정:** {len(no_proj_tasks)}건  ")
+    # 업무는 없지만 참여자로 이름이 올라 있는 프로젝트. 예전에는 아예 안 나와서
+    # 「이 사람은 프로젝트가 없다」 로 읽혔다.
+    idle_projects = [p for p in projects if p["id"] not in proj_tasks]
+    in_week_projects = [p for p in projects
+                        if project_span(p, ws_date, we_date, today) == "🔄 기준 주 진행 중"]
+
+    lines.append(f"**전체 업무:** {len(tasks)}건 | **프로젝트:** {len(proj_tasks) + len(idle_projects)}개 | **미지정:** {len(no_proj_tasks)}건  ")
     # 한눈에 보는 배분 — 아래 프로젝트별 표를 다 읽지 않아도 이번주/다음주 부하가 보이게
     _ov = classify_tasks(tasks, ws_date, we_date, today)
     lines.append(
-        f"**🚨 지연:** {len(_ov['delayed'])} | **🔄 이번주:** {len(_ov['this_week'])} | "
+        f"**🚨 지연:** {len(_ov['delayed'])} | **🔄 이번주(기간이 걸친 업무):** {len(_ov['this_week'])} | "
         f"**📅 다음주:** {len(_ov['next_week'])} | **🗓 장기:** {len(_ov['long_term'])}  "
     )
+    if in_week_projects:
+        names = ", ".join(p.get("title", "이름없음") for p in in_week_projects)
+        lines.append(f"**📁 기준 주 진행 중인 프로젝트:** {len(in_week_projects)}개 — {names}  ")
     lines.append("")
     lines.append("---")
     lines.append("")
@@ -370,16 +457,9 @@ def generate_report(payload: dict) -> dict:
     for pid, ptasks in proj_tasks.items():
         proj = proj_map[pid]
         proj_title = proj.get("title", "이름없음")
-        proj_status = proj.get("status", "?")
-        proj_start = proj.get("start_date", "")[:10] if proj.get("start_date") else "?"
-        proj_end = proj.get("expected_end_date", "")[:10] if proj.get("expected_end_date") else "?"
-        proj_assignees = proj.get("assignees", "")
 
         # ── 프로젝트 헤더 ──
-        lines.append(f"## 📁 {proj_title}")
-        lines.append(f"**상태:** {proj_status} | **기간:** {proj_start} ~ {proj_end}  ")
-        lines.append(f"**업무:** {len(ptasks)}건  ")
-        lines.append("")
+        project_header(lines, proj, ptasks, ws_date, we_date, today)
 
         # ── 분류 ──
         groups = classify_tasks(ptasks, ws_date, we_date, today)
@@ -395,6 +475,23 @@ def generate_report(payload: dict) -> dict:
         # 프로젝트 통계
         stats_summary.append(bucket_counts(proj_title, ptasks, groups))
 
+        lines.append("---")
+        lines.append("")
+
+    # ── 참여 중이지만 맡은 업무가 없는 프로젝트 ──
+    if idle_projects:
+        lines.append("## 📁 참여 프로젝트 (맡은 업무 없음)")
+        lines.append("")
+        lines.append("*참여자로 이름이 올라 있지만 이 사람에게 배정된 업무가 없는 프로젝트입니다.*")
+        lines.append("")
+        lines.append("| 프로젝트 | 상태 | 기간 | 기준 주 |")
+        lines.append("|---|---|---|---|")
+        for p in idle_projects:
+            start = (p.get("start_date") or "")[:10] or "?"
+            end = (p.get("expected_end_date") or "")[:10] or "?"
+            lines.append(f"| {p.get('title', '이름없음')} | {p.get('status', '?')} | {start} ~ {end} | "
+                         f"{project_span(p, ws_date, we_date, today) or '—'} |")
+        lines.append("")
         lines.append("---")
         lines.append("")
 
@@ -559,7 +656,7 @@ def generate_all_report(payload: dict) -> dict:
     # ── 직원별 전체 통계 ──
     def _blank_member():
         return {"total": 0, "completed": 0, "prev_completed": 0, "delayed": 0,
-                "in_progress": 0,
+                "in_progress": 0, "this_week": 0,
                 "evaluations": {"excellent": 0, "good": 0, "warning": 0, "danger": 0, "neutral": 0}}
 
     member_stats = {m: _blank_member() for m in members}
@@ -570,6 +667,7 @@ def generate_all_report(payload: dict) -> dict:
     total_prev = 0
     total_del = 0
     total_prog = 0
+    total_week = 0      # 진행중 가운데 기준 주에 걸친 것
 
     for t in tasks:
         a = t.get("assignee", "미정")
@@ -598,6 +696,9 @@ def generate_all_report(payload: dict) -> dict:
         else:
             m["in_progress"] += 1
             total_prog += 1
+            if bucket == "this_week":
+                m["this_week"] += 1
+                total_week += 1
 
         # 평가 수집
         ev, grade = evaluate_task(t, ws_date, we_date)
@@ -609,7 +710,13 @@ def generate_all_report(payload: dict) -> dict:
     lines.append(f"**기준 주:** {week_start} ~ {week_end}  ")
     lines.append(f"**생성일:** {now_str}  ")
     lines.append(f"**전체:** {len(tasks)}건 | **직원:** {len(members)}명 | **프로젝트:** {len(proj_tasks)}개  ")
-    lines.append(f"**✅ 완료:** {total_comp} | **🚨 지연:** {total_del} | **🔄 진행중:** {total_prog} | **📦 이전 완료:** {total_prev}  ")
+    lines.append(f"**✅ 완료:** {total_comp} | **🚨 지연:** {total_del} | **🔄 진행중:** {total_prog} "
+                 f"(그중 기준 주에 걸친 업무 {total_week}) | **📦 이전 완료:** {total_prev}  ")
+    in_week_projects = [p for p in projects
+                        if project_span(p, ws_date, we_date, today) == "🔄 기준 주 진행 중"]
+    if in_week_projects:
+        names = ", ".join(p.get("title", "이름없음") for p in in_week_projects)
+        lines.append(f"**📁 기준 주 진행 중인 프로젝트:** {len(in_week_projects)}개 — {names}  ")
     lines.append("")
     lines.append("---")
     lines.append("")
@@ -642,58 +749,53 @@ def generate_all_report(payload: dict) -> dict:
     if proj_tasks:
         for pid, assignee_tasks in proj_tasks.items():
             proj = proj_map[pid]
-            proj_title = proj.get("title", "이름없음")
-            proj_status = proj.get("status", "?")
-            proj_start = proj.get("start_date", "")[:10] if proj.get("start_date") else "?"
-            proj_end = proj.get("expected_end_date", "")[:10] if proj.get("expected_end_date") else "?"
 
-            # 프로젝트 통계
-            p_total = sum(len(v) for v in assignee_tasks.values())
-            p_delayed = 0
-            for a_tasks in assignee_tasks.values():
-                for t in a_tasks:
-                    if t.get("status") != "완료":
-                        due = t.get("due_at", "")
-                        if due:
-                            try:
-                                d = datetime.strptime(due[:10], "%Y-%m-%d").date()
-                                if d < today:
-                                    p_delayed += 1
-                            except Exception:
-                                pass
+            all_ptasks = [t for v in assignee_tasks.values() for t in v]
+            p_delayed = sum(1 for t in all_ptasks
+                            if week_bucket(t, ws_date, we_date, today) == "delayed")
 
-            lines.append(f"### 📁 {proj_title}")
-            lines.append(f"**상태:** {proj_status} | **기간:** {proj_start} ~ {proj_end}  ")
-            lines.append(f"**업무:** {p_total}건 | **참여:** {len(assignee_tasks)}명  ")
+            project_header(lines, proj, all_ptasks, ws_date, we_date, today, level="###")
+            lines.append(f"**참여:** {len(assignee_tasks)}명  ")
             if p_delayed > 0:
                 lines.append(f"**⚠️ 지연:** {p_delayed}건  ")
             lines.append("")
 
-            lines.append("| 직원 | 전체 | 지연 | 진행중 |")
-            lines.append("|---|---|---|---|")
+            # 개인 리포트와 **같은 분류**로 센다. 예전에는 「진행중 = 전체 − 지연」
+            # 이라 끝난 업무까지 진행중으로 셌다.
+            lines.append("| 직원 | 전체 | 완료 | 지연 | 이번주 | 진행중 |")
+            lines.append("|---|---|---|---|---|---|")
             for a_name, a_tasks in sorted(assignee_tasks.items()):
-                a_delayed = 0
-                for t in a_tasks:
-                    if t.get("status") != "완료":
-                        due = t.get("due_at", "")
-                        if due:
-                            try:
-                                d = datetime.strptime(due[:10], "%Y-%m-%d").date()
-                                if d < today:
-                                    a_delayed += 1
-                            except Exception:
-                                pass
-                a_prog = len(a_tasks) - a_delayed
+                b = [week_bucket(t, ws_date, we_date, today) for t in a_tasks]
+                a_done = b.count("completed") + b.count("prev_completed")
+                a_delayed = b.count("delayed")
+                a_week = b.count("this_week")
+                a_prog = a_week + b.count("next_week") + b.count("long_term")
                 a_del_str = f"🚨 {a_delayed}" if a_delayed > 0 else "0"
-                lines.append(f"| {a_name} | {len(a_tasks)} | {a_del_str} | {a_prog} |")
+                lines.append(f"| {a_name} | {len(a_tasks)} | {a_done} | {a_del_str} | {a_week} | {a_prog} |")
             lines.append("")
+        lines.append("---")
+        lines.append("")
+
+    # 업무가 하나도 없는 프로젝트도 이름은 보인다 — 빠지면 「그런 프로젝트가 없다」 로 읽힌다.
+    idle_projects = [p for p in projects if p["id"] not in proj_tasks]
+    if idle_projects:
+        lines.append("### 📁 업무가 없는 프로젝트")
+        lines.append("")
+        lines.append("| 프로젝트 | 상태 | 기간 | 기준 주 | 참여자 |")
+        lines.append("|---|---|---|---|---|")
+        for p in idle_projects:
+            start = (p.get("start_date") or "")[:10] or "?"
+            end = (p.get("expected_end_date") or "")[:10] or "?"
+            lines.append(f"| {p.get('title', '이름없음')} | {p.get('status', '?')} | {start} ~ {end} | "
+                         f"{project_span(p, ws_date, we_date, today) or '—'} | {p.get('assignees', '') or '—'} |")
+        lines.append("")
         lines.append("---")
         lines.append("")
 
     # ── 섹션 3: 👥 직원별 성과 평가 ──
     lines.append("## 👥 직원별 성과 평가")
     lines.append("")
-    lines.append("| 직원 | 전체 | 완료 | 이전 완료 | 지연 | 진행중 | 평가 등급 |")
+    lines.append("| 직원 | 전체 | 완료 | 이전 완료 | 지연 | 이번주 | 진행중 | 평가 등급 |")
     lines.append("|---|---|---|---|---|---|---|")
 
     member_order = sorted(member_stats.items(), key=lambda x: x[1]["evaluations"].get("danger", 0), reverse=True)
@@ -723,7 +825,7 @@ def generate_all_report(payload: dict) -> dict:
             else:
                 grade_str = "🚨 위험"
 
-        lines.append(f"| **{m_name}** | {m_stat['total']} | {m_stat['completed']} | {m_stat.get('prev_completed', 0)} | {del_str} | {m_stat['in_progress']} | {grade_str} |")
+        lines.append(f"| **{m_name}** | {m_stat['total']} | {m_stat['completed']} | {m_stat.get('prev_completed', 0)} | {del_str} | {m_stat['this_week']} | {m_stat['in_progress']} | {grade_str} |")
     lines.append("")
 
     # ── 섹션 4: 📊 종합 평가 ──

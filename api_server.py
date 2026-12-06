@@ -769,9 +769,17 @@ class APIHandler(BaseHTTPRequestHandler):
                    ORDER BY due_at ASC""",
                 (f"%{assignee}%",)
             ).fetchall()
+            # 참여자로 이름이 올라 있는 프로젝트 **와, 이 사람의 업무가 들어 있는
+            # 프로젝트**. 예전에는 앞의 것만 읽어서, 참여자 칸에 이름이 없는 사람의
+            # 업무는 프로젝트를 잃고 「미지정」 으로 떨어졌다 (2026-12-06).
             proj_rows = conn.execute(
-                "SELECT * FROM projects WHERE assignees LIKE ? ORDER BY start_date ASC",
-                (f"%{assignee}%",)
+                """SELECT * FROM projects
+                   WHERE assignees LIKE ?
+                      OR id IN (SELECT project_id FROM tasks
+                                WHERE assignee LIKE ? AND status NOT IN ('보류')
+                                  AND project_id IS NOT NULL)
+                   ORDER BY start_date ASC""",
+                (f"%{assignee}%", f"%{assignee}%")
             ).fetchall()
             members = None
 
