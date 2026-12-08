@@ -53,6 +53,7 @@ from db import (get_conn, get_task_by_id, update_task, now_iso,
 from recurrence import FREQS, WINDOW, first_open_seq, nth_due, relabel
 from roster import ROSTER, MANAGERS, RESIGNED
 import portal_login
+import role
 
 
 PORT = int(os.environ.get("BRANUP_API_PORT", "8800"))
@@ -64,6 +65,60 @@ INLINE_MIMES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
 # 굽기 프로세스 겹침 방지 (_refresh_dashboard)
 _BAKE_LOCK = threading.Lock()
 _BAKING = []
+_PEER_BAKING = []    # 짝(기존 서비스) 화면 굽기. 따로 세야 내 굽기가 밀리지 않는다
+
+
+def _spawn_bake(running: list, cmd: list, env: dict) -> None:
+    """굽기 한 벌. 변경 하나에 프로세스 하나를 띄운다. 연달아 바뀌면 프로세스가
+    그만큼 쌓여 같은 DB 를 함께 읽느라 서로를 느리게 만든다 — 이미 굽고 있으면
+    건너뛴다. 어차피 나중에 굽는 쪽이 최신 DB 를 읽는다."""
+    import subprocess
+    with _BAKE_LOCK:
+        alive = [p for p in running if p.poll() is None]
+        running[:] = alive
+        if alive:
+            return
+    try:
+        proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+        with _BAKE_LOCK:
+            running.append(proc)
+    except Exception:
+        pass
+
+
+def refresh_pages() -> None:
+    _spawn_bake(
+        _BAKING,
+        [sys.executable, str(Path(__file__).parent / "dashboard_html.py")],
+        {**os.environ, "BRANUP_DATA_DIR": DATA_DIR,
+         "BRANUP_API_PORT": str(PORT),
+         "BRANUP_API_BASE": os.environ.get("BRANUP_API_BASE", ""),
+         # 굽기는 읽기만 한다. 반복 보충은 이 서버가 한다 —
+         # 두 프로세스가 같은 DB 에 쓰면 잠금으로 부딪친다.
+         "BRANUP_SKIP_BACKFILL": "1"})
+    peer = role.peer_bake_command()
+    if peer:
+        _spawn_bake(_PEER_BAKING, *peer)
+
+
+def watch_for_changes(interval: float = 60.0) -> None:
+    """watcher2 전용. 기존 서비스가 바꾼 것을 알아채 내 화면을 다시 굽는다.
+
+    기존 코드는 고칠 수 없으므로 알려 주지 않는다. 지문(role.db_fingerprint)이
+    바뀌면 굽는다 — 내가 바꾼 것도 걸리지만 한 번 더 구울 뿐이다.
+    """
+    import time
+    last = None
+    while True:
+        try:
+            fp = role.db_fingerprint(get_conn())
+            if last is not None and fp != last:
+                refresh_pages()
+            last = fp
+        except Exception:
+            pass
+        time.sleep(interval)
 
 
 def parse_text(text):
@@ -138,33 +193,10 @@ class APIHandler(BaseHTTPRequestHandler):
     def _refresh_dashboard(self):
         """DB 변경 후 대시보드 HTML 재생성 (dashboard_html.py가 index.html도 함께 생성)
 
-        변경 하나에 프로세스 하나를 띄운다. 연달아 바뀌면 프로세스가 그만큼
-        쌓여 같은 DB 를 함께 읽느라 서로를 느리게 만든다 — 이미 굽고 있으면
-        건너뛴다. 어차피 나중에 굽는 쪽이 최신 DB 를 읽는다.
+        watcher2(secondary)면 기존 서비스의 화면도 기존 설정으로 굽는다 — 기존
+        화면은 구워 둔 정적 파일이라 이쪽에서 바꾼 것이 안 보인다(role.py).
         """
-        with _BAKE_LOCK:
-            alive = [p for p in _BAKING if p.poll() is None]
-            _BAKING[:] = alive
-            if alive:
-                return
-        try:
-            import subprocess
-            scripts_dir = Path(__file__).parent
-            proc = subprocess.Popen(
-                [sys.executable, str(scripts_dir / "dashboard_html.py")],
-                env={**os.environ, "BRANUP_DATA_DIR": DATA_DIR,
-                     "BRANUP_API_PORT": str(PORT),
-                     "BRANUP_API_BASE": os.environ.get("BRANUP_API_BASE", ""),
-                     # 굽기는 읽기만 한다. 반복 보충은 이 서버가 한다 —
-                     # 두 프로세스가 같은 DB 에 쓰면 잠금으로 부딪친다.
-                     "BRANUP_SKIP_BACKFILL": "1"},
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            with _BAKE_LOCK:
-                _BAKING.append(proc)
-        except Exception:
-            pass
+        refresh_pages()
 
     def _parse_body(self):
         length = int(self.headers.get("Content-Length", 0))
@@ -241,7 +273,8 @@ class APIHandler(BaseHTTPRequestHandler):
         if path == "/api/tasks/list":
             # 반복업무 창을 여기서 채운다. 스케줄러가 없는 앱이라 "화면을 볼 때"
             # 가 유일하게 믿을 수 있는 시점이다 (docs/adr/0001).
-            made = backfill_series()
+            # watcher2 는 하지 않는다 — 한 서비스만 회차를 만든다(role.py).
+            made = 0 if role.is_secondary() else backfill_series()
             tasks = get_active_tasks()
             self._send_json(tasks)
             # 새 회차가 생겼으면 정적 HTML 도 다시 굽는다. 안 그러면 새로고침
@@ -699,6 +732,10 @@ class APIHandler(BaseHTTPRequestHandler):
 
     def _handle_weekly_report(self):
         """GET /api/weekly-report?assignee=강경철&week_start=2026-06-15&week_end=2026-06-21 → Hermes에 분석 요청 (비동기)"""
+        if role.is_secondary():
+            # watcher2 는 텔레그램을 쓰지 않는다 — 두 서비스가 같은 방에 보내면 두 번 간다.
+            self._send_json({"error": "기존 대시보드에서 하세요"}, 403)
+            return
         from urllib.parse import parse_qs
 
         API_BASE = os.environ.get("BRANUP_API_BASE", "")
@@ -1423,6 +1460,10 @@ class APIHandler(BaseHTTPRequestHandler):
         self._send_json(get_task_by_id(task_id))
 
     def _handle_agent(self):
+        if role.is_secondary():
+            # watcher2 는 텔레그램을 쓰지 않는다 — 두 서비스가 같은 방에 보내면 두 번 간다.
+            self._send_json({"error": "기존 대시보드에서 하세요"}, 403)
+            return
         body = self._parse_body()
         text = body.get("text", "").strip()
         assignee_filter = body.get("assignee", "")
@@ -1733,6 +1774,8 @@ class BranupServer(ThreadingHTTPServer):
 
 def main():
     server = BranupServer(("0.0.0.0", PORT), APIHandler)
+    if role.is_secondary():
+        threading.Thread(target=watch_for_changes, daemon=True).start()
     print(f"🔌 브랜업 API 서버 시작: http://0.0.0.0:{PORT}")
     print(f"   대시보드: http://localhost:{PORT}")
     print(f"   엔드포인트: /api/tasks/* | /api/agent")

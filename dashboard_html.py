@@ -10,7 +10,12 @@ from datetime import datetime, timedelta
 
 DATA_DIR = os.environ.get("BRANUP_DATA_DIR",
     str(Path(__file__).parent.parent / "data"))
-OUTPUT_PATH = Path(DATA_DIR) / "dashboard.html"
+sys.path.insert(0, str(Path(__file__).parent))
+import role as _role
+#: 구운 화면을 둘 폴더. 기본은 지금 자리(데이터 폴더의 부모)다. watcher2 는 데이터
+#: 폴더를 기존 서비스와 공유하므로 따로 준다 — 안 그러면 기존 화면을 덮어쓴다(role.py).
+WEB_DIR = _role.web_dir(Path(DATA_DIR))
+OUTPUT_PATH = WEB_DIR / "dashboard.html"
 API_PORT = os.environ.get("BRANUP_API_PORT", "8800")
 API_BASE = os.environ.get("BRANUP_API_BASE", "")
 
@@ -4245,9 +4250,10 @@ window.addEventListener('load', askPortalWhoami);
 
 if __name__ == "__main__":
     html = render()
+    OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT_PATH.write_text(html, encoding="utf-8")
     # 웹 서빙용 index.html도 함께 생성
-    index_path = Path(DATA_DIR).parent / "index.html"
+    index_path = WEB_DIR / "index.html"
     index_path.write_text(html, encoding="utf-8")
     # 콘솔 인코딩(cp949 등)이 이모지를 못 찍어도 종료코드가 0이 되도록 보호
     # (update.ps1/update-test.ps1 이 $LASTEXITCODE 로 빌드 성공을 판정하므로 중요)
