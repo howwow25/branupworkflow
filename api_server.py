@@ -22,6 +22,7 @@
   /api/tasks/<id>/approve        → 승인 → 완료 ({"note"}) — 대상 본인만, 아니면 403
   /api/tasks/<id>/reject         → 반려 → 진행중 ({"reason"} 필수) — 대상 본인만
   /api/tasks/<id>/report-cancel  → 요청 취소 → 진행중
+  /api/tasks/<id>/reopen-report  → 완료 → 보고/결정 ({"to", "note"}) — 완료 취소 후 다시 요청
   잘못된 요청(대상이 담당자·퇴사자 등)은 400.
 
 두 번째 인스턴스(BRANUP_ROLE=secondary, role.py):
@@ -81,7 +82,7 @@ _BAKE_LOCK = threading.Lock()
 _BAKING = []
 _PEER_BAKING = []
 _STAGE_ACTIONS = ("start", "unstart", "report", "approve", "reject",
-                  "report-cancel")    # 짝(기존 서비스) 화면 굽기. 따로 세야 내 굽기가 밀리지 않는다
+                  "report-cancel", "reopen-report")    # 짝(기존 서비스) 화면 굽기. 따로 세야 내 굽기가 밀리지 않는다
 
 
 def _spawn_bake(running: list, cmd: list, env: dict) -> None:
@@ -641,7 +642,8 @@ class APIHandler(BaseHTTPRequestHandler):
 
     def _handle_stage(self, task_id, action):
         """단계 이동 (stage_flow.py). 승인·반려는 대상 본인만."""
-        body = self._parse_body() if action in ("report", "approve", "reject") else {}
+        body = (self._parse_body()
+                if action in ("report", "approve", "reject", "reopen-report") else {})
         actor = self._actor()
         task = get_task_by_id(task_id)
         if not task:
@@ -671,6 +673,10 @@ class APIHandler(BaseHTTPRequestHandler):
             elif action == "reject":
                 out = stage_flow.reject(task_id, str(body.get("reason") or ""),
                                         actor=actor)
+            elif action == "reopen-report":
+                out = stage_flow.reopen_report(
+                    task_id, str(body.get("to") or ""),
+                    str(body.get("note") or ""), actor=actor)
             else:
                 out = stage_flow.cancel_report(task_id, actor=actor)
         except stage_flow.StageError as e:

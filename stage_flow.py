@@ -119,6 +119,20 @@ def request_report(task_id: str, to: str, note: str = "", *, actor=None) -> Dict
     return out
 
 
+def reopen_report(task_id: str, to: str, note: str = "", *, actor=None) -> Dict:
+    """완료 → 보고/결정. 완료를 취소하고 같은 자리에서 다시 요청한다.
+
+    대상 검사를 **먼저** 한다 — 틀린 대상이면 완료 그대로 남아야 한다.
+    """
+    t = _load(task_id)
+    if t.get("status") != "완료":
+        raise StageError("완료된 업무만 보고/결정으로 되돌릴 수 있습니다")
+    to = _norm(to)
+    _check_target(t, to)
+    db.update_task(task_id, status="진행중", closed_at=None, actor=actor)
+    return request_report(task_id, to, note, actor=actor)
+
+
 def approve(task_id: str, note: str = "", *, actor=None) -> Dict:
     """승인 = 완료. 단계는 진행중으로 둔다 — 완료 취소 때 이미 결정된 일이
     다시 대상 앞에 쌓이지 않게."""

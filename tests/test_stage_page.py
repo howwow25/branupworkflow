@@ -146,10 +146,11 @@ def test_요약_카드에_칸_이동_버튼(baked):
     db.update_task(done["id"], status="완료", closed_at=db.now_iso())
     html = baked()
 
+    # 2026-12-08 사용자 확정: 대기→진행중 / 진행중→대기·보고결정·완료 /
+    # 보고결정→진행중·완료(승인) / 완료→보고결정
     wait = _card(_section(html, "waiting"), "아직안함XYZ")
-    assert "cardMove(event, '" in wait and "'start')" in wait
-    assert "cardReportAsk(event, '" in wait
-    assert "'complete')" in wait
+    assert "'start')" in wait
+    assert "cardReportAsk(" not in wait and "'complete')" not in wait
 
     doing = _card(_section(html, "doing"), "진행중인일XYZ")
     assert "'unstart')" in doing and "cardReportAsk(event, '" in doing
@@ -162,7 +163,16 @@ def test_요약_카드에_칸_이동_버튼(baked):
     assert "'complete')" not in rep                    # 승인 없이 완료로 건너뛰지 않는다
 
     fin = _card(_section(html, "done7"), "방금끝남XYZ")
-    assert "'uncomplete')" in fin
+    assert "'reopen-report')" in fin and "cardReportAsk(event, '" in fin
+    assert "'uncomplete')" not in fin
+
+
+def test_네_칸이_화면_폭을_채운다(baked):
+    """auto-fill 은 넓은 화면에 빈 칸 자리를 남겨 카드 4개가 좁게 붙었다.
+    단계 보드는 auto-fit — 빈 자리를 접고 네 칸이 폭을 나눠 갖는다."""
+    html = baked()
+    assert '<div class="board stage-board">' in html
+    assert ".stage-board {{ grid-template-columns: repeat(auto-fit".replace("{{", "{") in html
 
 
 def test_카드_이동_스크립트가_있다(baked):

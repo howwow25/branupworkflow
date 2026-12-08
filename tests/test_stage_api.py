@@ -202,3 +202,13 @@ def test_반려_사유가_업무_상세에_보인다(base, task):
     assert [e["type"] for e in log] == ["보고 반려", "보고 요청"]   # 최근 것 먼저
     assert log[0]["reason"] == "숫자 다시" and log[0]["by"] == "정경원"
     assert log[1]["to"] == "정경원" and log[1]["note"] == "봐 주세요"
+
+
+def test_완료에서_보고결정으로_되돌리는_길(base, task):
+    tid = task["id"]
+    _post(base, f"/api/tasks/{tid}/report", {"to": "정경원"})
+    _post(base, f"/api/tasks/{tid}/approve", {}, who="boss")
+    code, _ = _post(base, f"/api/tasks/{tid}/reopen-report", {})
+    assert code == 400
+    code, out = _post(base, f"/api/tasks/{tid}/reopen-report", {"to": "정경원"})
+    assert code == 200 and out["status"] == "진행중" and out["stage"] == "보고결정"

@@ -142,12 +142,12 @@ def mini_moves(t):
     """
     tid = esc(str(t.get("id", "")))
     st = _stage.stage_of(t)
+    # 옮길 수 있는 칸(2026-12-08 사용자 확정):
+    #   대기 → 진행중 / 진행중 → 대기·보고결정·완료 / 보고결정 → 진행중·완료 / 완료 → 보고결정
     if st == _stage.DONE:
-        btns = [_mini(tid, "uncomplete", "↩ 되돌리기")]
+        btns = [_mini(tid, "reopen-report", "← 보고/결정", fn="cardReportAsk")]
     elif st == _stage.WAITING:
-        btns = [_mini(tid, "start", "진행중 →"),
-                _mini(tid, "report", "보고/결정 →", fn="cardReportAsk"),
-                _mini(tid, "complete", "완료 →")]
+        btns = [_mini(tid, "start", "진행중 →")]
     elif st == _stage.DOING:
         btns = [_mini(tid, "unstart", "← 대기"),
                 _mini(tid, "report", "보고/결정 →", fn="cardReportAsk"),
@@ -1441,6 +1441,9 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {{
 .modal-actions.top {{ margin: 4px 0 14px; padding-bottom: 14px; border-bottom: 1px solid #2a2d3a; }}
 .modal-actions.top button {{ padding: 7px 14px; }}
 /* 카드 아래 칸 이동 버튼 */
+/* 단계 보드: auto-fill 은 넓은 화면에 빈 칸 자리를 남겨 카드 4개가 좁게 붙는다.
+   auto-fit 은 빈 자리를 접어 네 칸이 폭을 나눠 갖는다(좁은 화면은 그대로 줄바꿈). */
+.stage-board {{ grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }}
 .mini-moves {{ display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }}
 .mini-move {{ padding: 4px 10px; font-size: 12px; font-weight: 600; color: #c9d1d9;
     background: #232734; border: 1px solid #30363d; border-radius: 6px; cursor: pointer; }}
@@ -2045,7 +2048,7 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {{
 <div class="filters" id="projFilters">{proj_filter_html}</div>
 {completed_projects_html}
 {dropped_projects_html}
-<div class="board">
+<div class="board stage-board">
 {col_html}
 </div>
 {completed_html}
@@ -3439,7 +3442,8 @@ function cardMove(ev, id, action) {{
     stageAction(id, action, {{}}, CARD_MOVE_MSG[action]);
 }}
 
-function cardReportAsk(ev, id) {{
+function cardReportAsk(ev, id, action) {{
+    action = action || 'report';
     ev.stopPropagation();
     if (isStaticHost) {{ showToast('⚠️ API 서버 연결 필요', true); return; }}
     var card = ev.target.closest('.card');
@@ -3454,13 +3458,17 @@ function cardReportAsk(ev, id) {{
     var sel = document.createElement('select');
     sel.add(new Option('보고/결정 대상', ''));
     ROSTER_NAMES.forEach(function(n) {{ if (owners.indexOf(n) === -1) sel.add(new Option(n, n)); }});
+    // 직전에 요청했던 사람을 미리 고른다 (완료 → 보고/결정 때 특히)
+    var last = (task.stage_log || []).find(function(e) {{ return e.to; }});
+    if (last && owners.indexOf(last.to) === -1) sel.value = last.to;
     var go = document.createElement('button');
     go.className = 'mini-move';
     go.textContent = '요청';
     go.onclick = function(e) {{
         e.stopPropagation();
         if (!sel.value) {{ showToast('보고/결정 대상을 고르세요', true); return; }}
-        stageAction(id, 'report', {{ to: sel.value, note: '' }}, sel.value + '님께 보고/결정을 요청했습니다');
+        stageAction(id, action, {{ to: sel.value, note: '' }},
+                    (action === 'reopen-report' ? '완료를 취소하고 ' : '') + sel.value + '님께 보고/결정을 요청했습니다');
     }};
     box.appendChild(sel);
     box.appendChild(go);

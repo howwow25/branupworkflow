@@ -203,3 +203,37 @@ def test_단계_이력(task_factory=None):
                                 "by": "정경원", "reason": "다시"}
     # 업무 생성·수정 같은 단계 밖 기록은 섞이지 않는다
     assert stage_flow.history(["없는-id"]) == {}
+
+
+def _done_task(title):
+    room = db.upsert_room("reopen-room", "web", "되돌리기")
+    t = db.create_task(room["id"], title=title, assignee="이향석")
+    stage_flow.start(t["id"])
+    stage_flow.request_report(t["id"], "정경원")
+    stage_flow.approve(t["id"], actor={"id": 1, "name": "정경원"})
+    return t["id"]
+
+
+def test_완료에서_보고결정으로_되돌린다():
+    tid = _done_task("되돌릴 업무")
+    assert db.get_task_by_id(tid)["status"] == "완료"
+    out = stage_flow.reopen_report(tid, "정경원", "다시 봐 주세요")
+    assert out["status"] == "진행중" and out["closed_at"] is None
+    assert out["stage"] == "보고결정" and out["report_to"] == "정경원"
+    assert stage_flow.history([tid])[tid][0]["type"] == "보고 요청"
+
+
+def test_완료가_아니면_되돌릴_수_없다():
+    room = db.upsert_room("reopen-room", "web", "되돌리기")
+    t = db.create_task(room["id"], title="진행 업무", assignee="이향석")
+    with pytest.raises(stage_flow.StageError):
+        stage_flow.reopen_report(t["id"], "정경원")
+
+
+def test_되돌릴_때도_대상_규칙():
+    tid = _done_task("대상 규칙")
+    with pytest.raises(stage_flow.StageError):
+        stage_flow.reopen_report(tid, "이향석")      # 담당자 본인
+    with pytest.raises(stage_flow.StageError):
+        stage_flow.reopen_report(tid, "")
+    assert db.get_task_by_id(tid)["status"] == "완료"   # 실패하면 완료 그대로
