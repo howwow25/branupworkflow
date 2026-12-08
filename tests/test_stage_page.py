@@ -106,3 +106,25 @@ def test_모달_머리는_단계를_보인다(baked):
     html = baked()
     assert "'<strong>단계:</strong> ' + stageName(task)" in html
     assert "'<strong>상태:</strong> ' + (task.status" not in html
+
+
+def test_모달이_단계_이력을_그린다():
+    """반려 사유가 화면에 보여야 반려된 사람이 고칠 수 있다(설계 118~121줄)."""
+    src = (ROOT / "dashboard_html.py").read_text(encoding="utf-8")
+    assert "stage_log" in src
+    m = src.split("function renderStageLog", 1)
+    assert len(m) == 2, "renderStageLog 가 없다"
+    body = m[1].split("\n}}", 1)[0]
+    assert "escHtml(e.reason" in body and "escHtml(e.note" in body
+
+
+def test_내장_JSON_이_스크립트를_끊지_않는다():
+    """업무 글에 `</script>` 가 있으면 화면에 박힌 JSON 이 거기서 끊기고 뒤의 글이
+    스크립트로 돈다. 제목·내용은 원래 그랬고, 반려 사유·메모가 더해졌다."""
+    room = db.upsert_room("xss-room", "web", "xss")
+    bad = "</script><script>window.__pwned=1</script>"
+    t = db.create_task(room["id"], title="제목" + bad, assignee="이향석", summary=bad)
+    stage_flow.request_report(t["id"], "정경원", bad)
+    stage_flow.reject(t["id"], bad, actor={"id": 1, "name": "정경원"})
+    html = dashboard_html.render()
+    assert "<script>window.__pwned" not in html

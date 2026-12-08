@@ -19,3 +19,8 @@ os.environ["BRANUP_DATA_DIR"] = tempfile.mkdtemp(prefix="branup_test_")
 #: 반복 보충은 시험이 **직접 부를 때만** 돌아야 한다. 켜 두면 아무 함수나
 #: 부를 때 회차가 생겨, 세는 시험이 이유 없이 흔들린다.
 os.environ["BRANUP_SKIP_BACKFILL"] = "1"
+#: watcher2 설정은 지운다. update.ps1 이 env-defaults.ps1 로 정한 **뒤에** 시험을
+#: 돌리므로, 남겨 두면 기존 인스턴스를 전제한 시험이 403 으로 깨져 배포가 멈춘다.
+for _k in ("BRANUP_ROLE", "BRANUP_WEB_DIR", "BRANUP_PEER_DIR",
+           "BRANUP_PEER_PORT", "BRANUP_PEER_API_BASE"):
+    os.environ.pop(_k, None)

@@ -26,8 +26,9 @@
 """
 from __future__ import annotations
 
+import json
 import unicodedata
-from typing import Dict, Optional
+from typing import Dict, Iterable, List, Optional
 
 import db
 import roster
@@ -151,6 +152,47 @@ def before_complete(task_id: str, *, actor=None) -> None:
     if t and stage_of(t) == REPORT:
         _set(task_id, **_clear_report())
         db.add_event(task_id, CANCELLED, {"why": "완료 처리"}, by=actor)
+
+
+_LOG_KINDS = (STARTED, UNSTARTED, REQUESTED, APPROVED, REJECTED, CANCELLED)
+_LOG_KEEP = 8
+
+
+def history(task_ids: Iterable[str]) -> Dict[str, List[Dict]]:
+    """업무별 단계 이력 — **최근 것 먼저**, 업무마다 최대 8줄.
+
+    반려 사유·요청 메모는 `task_events` 에만 있다. 화면에 안 보이면 반려된
+    사람이 왜 돌아왔는지 모른다. 한 줄은 `{"type", "at"}` 에 있는 것만
+    `by`·`to`·`note`·`reason` 을 붙인다. 이력이 없는 업무는 키가 없다.
+    """
+    ids = [i for i in dict.fromkeys(task_ids) if i]
+    if not ids:
+        return {}
+    marks = ",".join("?" * len(_LOG_KINDS))
+    out: Dict[str, List[Dict]] = {}
+    with db._db() as conn:
+        for start in range(0, len(ids), 500):
+            chunk = ids[start:start + 500]
+            rows = conn.execute(
+                f"SELECT task_id, event_type, payload, created_at FROM task_events "
+                f"WHERE event_type IN ({marks}) AND task_id IN ({','.join('?' * len(chunk))}) "
+                f"ORDER BY created_at DESC, rowid DESC",
+                (*_LOG_KINDS, *chunk)).fetchall()
+            for r in rows:
+                lines = out.setdefault(r[0], [])
+                if len(lines) >= _LOG_KEEP:
+                    continue
+                try:
+                    body = json.loads(r[2] or "{}")
+                except ValueError:
+                    body = {}
+                line = {"type": r[1], "at": r[3]}
+                for k in ("by", "to", "note", "reason"):
+                    v = body.get(k) if isinstance(body, dict) else None
+                    if isinstance(v, str) and v.strip():
+                        line[k] = v.strip()
+                lines.append(line)
+    return out
 
 
 def may_decide(task: Dict, actor: Optional[Dict], watcher: Optional[str]) -> bool:

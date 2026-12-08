@@ -123,6 +123,12 @@ def _short_day(iso):
     return iso[5:7] + "/" + iso[8:10]
 
 
+def _script_json(obj) -> str:
+    """`<script>` 안에 박을 JSON. `<` 를 `\\u003c` 로 바꾼다 — 업무 글에 `</script>`
+    가 있으면 JSON 이 거기서 끊기고 뒤의 글이 스크립트로 돈다. JS 가 읽는 값은 같다."""
+    return json.dumps(obj, ensure_ascii=False).replace("<", "\\u003c")
+
+
 def render_stage_card(t, p, task_lookup=None, project_lookup=None, file_counts=None):
     """단계 칸의 카드. 기존 카드에 지연·장기지연 표시와 시작일·대상을 더한다."""
     chips = []
@@ -649,13 +655,14 @@ def generate_task_gantt(tasks, completed, projects=None):
         else:
             bar_cls = "tg-bar-normal"
 
-        title = t.get("title", "")
+        # 제목·담당자는 사람이 적은 글이다 — HTML 로 그대로 넣으면 `<` 가 태그가 된다.
+        title = esc(t.get("title") or "")
         num = t.get("display_num", "?")
-        assignee = (t.get("assignee") or "미정").split(",")[0].strip()
+        assignee = esc((t.get("assignee") or "미정").split(",")[0].strip())
         task_id = t.get("id", "")
 
         task_rows.append(f'''<div class="tg-task-row" onclick="openModal('{task_id}')">
-    <div class="tg-label-cell" title="#{num} {t.get('title','')}">#{num} {title}</div>
+    <div class="tg-label-cell" title="#{num} {title}">#{num} {title}</div>
     <div class="tg-bar-area" style="width:{total_width}px">
         <div class="tg-bar {bar_cls}" style="left:{left_offset}px;width:{bar_width}px"
              title="#{num} | {assignee} | {s_date} → {e_date}">
@@ -765,12 +772,16 @@ def render():
     # 그 사람에게 업무를 맡길 수 없으니 관리자가 알아야 한다. `미정`·`모두` 는
     # 사람이 아니라서 담당자 필터가 아니라 **명단(ROSTER)** 에서 뽑는다.
     actor_names = sorted(set(ROSTER) - set(RESIGNED))
-    roster_json = json.dumps(actor_names, ensure_ascii=False)
+    roster_json = _script_json(actor_names)
 
     # ── 모든 업무 데이터를 JSON으로 내장 (API 없는 환경에서도 모달 조회 가능) ──
     all_tasks = {t["id"]: {k: t.get(k) for k in MODAL_FIELDS}
                  for t in tasks + completed + dropzone}
-    tasks_json = json.dumps(all_tasks, ensure_ascii=False)
+    # 단계 이력(반려 사유·요청 메모). 이력이 있는 업무에만 붙인다.
+    import stage_flow as _stage_flow
+    for _tid, _log in _stage_flow.history(all_tasks).items():
+        all_tasks[_tid]["stage_log"] = _log
+    tasks_json = _script_json(all_tasks)
 
     # ── 반복 시리즈 JSON (멈춘 것까지. 모달이 "3/10회" 를 적어야 한다) ──
     series_json = json.dumps(
@@ -781,7 +792,7 @@ def render():
          for s in series_all.values()}, ensure_ascii=False)
 
     # ── 프로젝트 데이터 JSON ──
-    projects_json = json.dumps({p["id"]: p for p in projects}, ensure_ascii=False)
+    projects_json = _script_json({p["id"]: p for p in projects})
 
     # ── display_num → task lookup (연관업무 색상 표시용) ──
     task_lookup = {}
@@ -1922,6 +1933,10 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {{
 .stage-actions {{ display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 10px 0; }}
 .stage-actions:empty {{ display: none; }}
 .stage-now {{ font-size: 13px; color: #8b949e; margin-right: 4px; }}
+.stage-log {{ flex-basis: 100%; list-style: none; margin: 4px 0 0; padding: 6px 8px; font-size: 12px; color: #8b949e; border-left: 2px solid #30363d; }}
+.stage-log li {{ margin: 2px 0; }}
+.stage-log b {{ color: #f0883e; font-weight: 600; }}
+.stage-log-at {{ font-variant-numeric: tabular-nums; margin-right: 4px; }}
 .btn-stage {{ background: #1f6feb; color: #fff; border: 0; border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 13px; }}
 .btn-stage.report {{ background: #9e6a03; }}
 .btn-stage.ok {{ background: #238636; }}
@@ -3312,8 +3327,23 @@ function renderStageActions(modalEl, task) {{
         }}
         h += '<button class="btn-stage ghost" onclick="stageAction(\\'' + id + '\\', \\'report-cancel\\')">↩ 요청 취소</button>';
     }}
-    box.innerHTML = h;
+    box.innerHTML = h + renderStageLog(task.stage_log);
     if (isStaticHost) box.querySelectorAll('button').forEach(function(b) {{ b.disabled = true; }});
+}}
+
+// 단계 이력 — 반려 사유가 보여야 반려된 사람이 무엇을 고칠지 안다.
+function renderStageLog(log) {{
+    if (!log || !log.length) return '';
+    var rows = log.map(function(e) {{
+        var who = e.by ? escHtml(e.by) + ' · ' : '';
+        var extra = '';
+        if (e.to) extra += ' → ' + escHtml(e.to);
+        if (e.reason) extra += ' — <b>' + escHtml(e.reason) + '</b>';
+        if (e.note) extra += ' — ' + escHtml(e.note);
+        return '<li><span class="stage-log-at">' + escHtml(shortDay(e.at)) + '</span> ' +
+               who + escHtml(e.type) + extra + '</li>';
+    }}).join('');
+    return '<ul class="stage-log">' + rows + '</ul>';
 }}
 
 function showReportAsk(btn) {{

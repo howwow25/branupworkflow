@@ -139,3 +139,9 @@ def test_로그는_저장소와_웹에_나가지_않는다():
     assert re.search(r"^logs/$", (ROOT / ".gitignore").read_text(encoding="utf-8"), re.M)
     conf = (ROOT / "apache-branup-watcher.conf").read_text(encoding="utf-8")
     assert "|logs|" in conf
+
+
+def test_배포가_다른_인스턴스의_API_를_죽이지_않는다():
+    """상대경로로 뜬 api_server.py 를 폴더와 상관없이 죽이던 절 — 이제 같은 서버에
+    운영 인스턴스가 둘이라, 손으로 띄운 8800 을 watcher2 배포가 죽일 수 있다."""
+    assert "-notmatch '[\\\\/][^\\\\/\"]*api_server\\.py'" not in UPDATE

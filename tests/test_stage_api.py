@@ -174,3 +174,31 @@ def test_목록에_단계가_실린다(base, task):
         rows = json.loads(r.read().decode("utf-8"))
     mine = [t for t in rows if t["id"] == task["id"]][0]
     assert "stage" in mine and "report_to" in mine
+
+
+def test_짝을_확인할_수_없으면_승인을_막는다(base, task, monkeypatch):
+    """포털 /me 는 캐시로 알지만 /watcher-name 이 고장 — 이름이 같아도 403."""
+    tid = task["id"]
+    _post(base, f"/api/tasks/{tid}/report", {"to": "정경원"})
+
+    def boom(_cookie):
+        raise portal_login.PortalUnavailable("down")
+    monkeypatch.setattr(portal_login, "watcher_name", boom)
+    code, out = _post(base, f"/api/tasks/{tid}/approve", {}, who="boss")
+    assert code == 403 and "포털" in out["error"]
+    assert db.get_task_by_id(tid)["stage"] == "보고결정"
+
+
+def _get(base, path):
+    with urllib.request.urlopen(base + path) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def test_반려_사유가_업무_상세에_보인다(base, task):
+    tid = task["id"]
+    _post(base, f"/api/tasks/{tid}/report", {"to": "정경원", "note": "봐 주세요"})
+    _post(base, f"/api/tasks/{tid}/reject", {"reason": "숫자 다시"}, who="boss")
+    log = _get(base, f"/api/tasks/{tid}")["stage_log"]
+    assert [e["type"] for e in log] == ["보고 반려", "보고 요청"]   # 최근 것 먼저
+    assert log[0]["reason"] == "숫자 다시" and log[0]["by"] == "정경원"
+    assert log[1]["to"] == "정경원" and log[1]["note"] == "봐 주세요"

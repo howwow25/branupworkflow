@@ -93,12 +93,14 @@ $targets = @()
 $targets += Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue |
             Select-Object -ExpandProperty OwningProcess
 
-# 이 인스턴스의 api_server.py 프로세스 (테스트 인스턴스는 자기 폴더 절대경로로 뜨므로 제외됨)
+# 이 인스턴스의 api_server.py 프로세스 — **이 폴더의 절대경로로 뜬 것만.**
+# 상대경로('python api_server.py')로 뜬 것은 어느 폴더 것인지 알 수 없다. 같은
+# 서버에 기존(8800)과 watcher2(8801)가 함께 있으므로 그것을 죽이면 남의 API 를
+# 죽일 수 있다. 상대경로로 뜬 이 인스턴스는 포트 소유자로 위에서 이미 잡힌다.
 Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction SilentlyContinue |
     Where-Object {
         $cmd = $_.CommandLine
-        $cmd -and $cmd -match 'api_server\.py' -and
-        ($cmd -match [regex]::Escape($apiScript) -or $cmd -notmatch '[\\/][^\\/"]*api_server\.py')
+        $cmd -and $cmd -match [regex]::Escape($apiScript)
     } | ForEach-Object { $targets += $_.ProcessId }
 
 $targets = $targets | Sort-Object -Unique

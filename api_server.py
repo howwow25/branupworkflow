@@ -440,6 +440,8 @@ class APIHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "task not found"}, 404)
             return
 
+        # 단계 이력 — 반려 사유를 반려된 사람이 봐야 한다.
+        task = {**task, "stage_log": stage_flow.history([task_id]).get(task_id, [])}
         self._send_json(task)
 
     def _actor(self) -> "dict | None":
@@ -646,7 +648,11 @@ class APIHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "task not found"}, 404)
             return
         if action in ("approve", "reject"):
-            watcher = portal_login.watcher_name(self.headers.get("Cookie"))
+            try:
+                watcher = portal_login.watcher_name(self.headers.get("Cookie"))
+            except portal_login.PortalUnavailable:
+                self._send_json({"error": "포털에서 본인 확인을 못 했습니다 — 잠시 뒤 다시"}, 403)
+                return
             if not stage_flow.may_decide(task, actor, watcher):
                 self._send_json({"error": "보고/결정 대상만 처리할 수 있습니다"}, 403)
                 return

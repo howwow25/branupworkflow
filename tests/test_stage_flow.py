@@ -188,3 +188,18 @@ def test_기존_길로_드랍존을_오가도_단계가_남는다(task):
 ])
 def test_may_decide(report_to, actor, watcher, ok):
     assert stage_flow.may_decide({"report_to": report_to}, actor, watcher) is ok
+
+
+def test_단계_이력(task_factory=None):
+    room = db.upsert_room("stage-log-room", "web", "이력")
+    t = db.create_task(room["id"], title="이력 업무", assignee="이향석")
+    stage_flow.start(t["id"])
+    stage_flow.request_report(t["id"], "정경원", "메모")
+    stage_flow.reject(t["id"], "다시", actor={"id": 1, "name": "정경원"})
+    logs = stage_flow.history([t["id"]])
+    kinds = [e["type"] for e in logs[t["id"]]]
+    assert kinds == ["보고 반려", "보고 요청", "시작"]
+    assert logs[t["id"]][0] == {"type": "보고 반려", "at": logs[t["id"]][0]["at"],
+                                "by": "정경원", "reason": "다시"}
+    # 업무 생성·수정 같은 단계 밖 기록은 섞이지 않는다
+    assert stage_flow.history(["없는-id"]) == {}

@@ -124,13 +124,21 @@ def clear_cache() -> None:
         _cache.clear()
 
 
+class PortalUnavailable(Exception):
+    """포털에 물었지만 답을 못 받았다 — 「짝이 없다」와 다르다."""
+
+
 def watcher_name(cookie_header: Optional[str]) -> Optional[str]:
     """로그인한 사람의 업무대시보드 이름. 모르면 `None`.
 
     포털 이름과 업무 앱 이름은 다르게 적힐 수 있어서 포털이 짝 표로 잇는다.
     승인·반려 때만 부르므로 **캐시하지 않는다** — 드문 일이고, 짝을 고친 직후에도
-    맞는 사람이 처리할 수 있어야 한다. 포털이 모르거나(404 — 배포 전) 꺼져 있으면
-    `None` 이고, 그때는 포털 이름으로 비교한다(`stage_flow.may_decide`).
+    맞는 사람이 처리할 수 있어야 한다.
+
+    `None` 은 「짝이 없다」(200 에 null), 「포털에 아직 이 길이 없다」(404 — 배포
+    전), 「로그인이 아니다」(401) 셋이다. 그때는 포털 이름으로 비교한다
+    (`stage_flow.may_decide`). **포털이 고장·꺼짐이면 `PortalUnavailable`** —
+    그때 포털 이름으로 비교하면 이름만 같은 다른 사람이 승인할 수 있다.
     """
     tok = token(cookie_header)
     if not tok:
@@ -140,7 +148,11 @@ def watcher_name(cookie_header: Optional[str]) -> Optional[str]:
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
             body = json.loads(r.read().decode("utf-8"))
-    except (OSError, ValueError):
-        return None
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 404):
+            return None
+        raise PortalUnavailable(f"HTTP {e.code}") from e
+    except (OSError, ValueError) as e:
+        raise PortalUnavailable(str(e)) from e
     name = body.get("watcher_name") if isinstance(body, dict) else None
     return name.strip() if isinstance(name, str) and name.strip() else None
