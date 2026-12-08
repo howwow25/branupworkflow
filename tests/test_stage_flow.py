@@ -1,0 +1,175 @@
+"""단계 이동 — 대기 → 진행중 → 보고/결정 → 완료 (stage_flow.py).
+
+규칙은 스펙 「단계가 바뀌는 길」 그대로다. 기존 코드(드랍존·완료 취소)가
+`status` 만 바꿔도 `stage` 가 남아야 한다 — 두 서비스가 같은 DB 를 쓴다.
+"""
+import sqlite3
+
+import pytest
+
+import db
+import stage
+import stage_flow
+from stage_flow import StageError
+
+ME = {"id": 7, "name": "이향석"}
+BOSS = "정경원"
+
+
+@pytest.fixture()
+def task():
+    room = db.upsert_room("stage-room", "web", "단계 시험")
+    return db.create_task(room["id"], title="단계 업무", assignee="이향석",
+                          due_at="2026-12-20")
+
+
+def _row(t):
+    return db.get_task_by_id(t["id"])
+
+
+def _kinds(t):
+    return [e["event_type"] for e in db.get_task_events(t["id"])]
+
+
+def _last(t, kind):
+    rows = [e for e in db.get_task_events(t["id"]) if e["event_type"] == kind]
+    assert rows, f"「{kind}」 기록이 없다"
+    return rows[-1]["payload"]
+
+
+# ── 칸 ──────────────────────────────────────────────
+
+def test_옛_표에_칸이_없으면_더한다(tmp_path, monkeypatch):
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT)")
+    conn.commit()
+    db._ensure_stage_columns(conn)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
+    assert {"stage", "started_at", "report_to", "report_at"} <= cols
+    db._ensure_stage_columns(conn)      # 두 번 불러도 괜찮다
+    conn.close()
+
+
+def test_실제_디비에도_칸이_있다(task):
+    assert {"stage", "started_at", "report_to", "report_at"} <= set(_row(task))
+
+
+def test_새_업무는_대기(task):
+    assert stage.stage_of(_row(task)) == "대기"
+
+
+# ── 시작 ─────────────────────────────────────────────
+
+def test_시작(task):
+    out = stage_flow.start(task["id"], actor=ME)
+    assert out["stage"] == "진행중" and out["started_at"]
+    assert "시작" in _kinds(task)
+    assert _last(task, "시작").get("by") == ME["name"]
+    with pytest.raises(StageError):
+        stage_flow.start(task["id"])
+
+
+def test_대기로_되돌려도_시작일은_남는다(task):
+    first = stage_flow.start(task["id"])["started_at"]
+    out = stage_flow.unstart(task["id"])
+    assert out["stage"] == "대기" and out["started_at"] == first
+    assert "시작 취소" in _kinds(task)
+    with pytest.raises(StageError):
+        stage_flow.unstart(task["id"])
+
+
+def test_없는_업무():
+    with pytest.raises(LookupError):
+        stage_flow.start("없는-id")
+
+
+# ── 보고/결정 요청 ─────────────────────────────────────
+
+def test_요청(task):
+    stage_flow.start(task["id"])
+    out = stage_flow.request_report(task["id"], " 정경원 ", "단가 봐 주세요")
+    assert out["stage"] == "보고결정"
+    assert out["report_to"] == BOSS and out["report_at"]
+    p = _last(task, "보고 요청")
+    assert p["to"] == BOSS and p["note"] == "단가 봐 주세요"
+
+
+def test_대기에서_요청하면_시작도_기록된다(task):
+    out = stage_flow.request_report(task["id"], BOSS)
+    assert out["stage"] == "보고결정" and out["started_at"]
+
+
+@pytest.mark.parametrize("to", ["", "   ", "이향석", "없는사람", "김봉재", "모두"])
+def test_대상이_틀리면_거절(task, to):
+    with pytest.raises(StageError):
+        stage_flow.request_report(task["id"], to)
+    assert stage.stage_of(_row(task)) == "대기"
+
+
+# ── 승인·반려·취소 ─────────────────────────────────────
+
+def test_승인하면_완료(task):
+    stage_flow.request_report(task["id"], BOSS)
+    out = stage_flow.approve(task["id"], "좋습니다", actor={"id": 1, "name": BOSS})
+    assert out["status"] == "완료" and out["closed_at"]
+    assert out["stage"] == "진행중" and out["report_to"] is None
+    assert _last(task, "보고 승인")["note"] == "좋습니다"
+    assert "완료" in _kinds(task)
+
+
+def test_반려는_사유가_있어야(task):
+    stage_flow.request_report(task["id"], BOSS)
+    with pytest.raises(StageError):
+        stage_flow.reject(task["id"], "  ")
+    out = stage_flow.reject(task["id"], "다시")
+    assert out["stage"] == "진행중" and out["report_to"] is None
+    assert _last(task, "보고 반려")["reason"] == "다시"
+
+
+def test_요청_취소(task):
+    stage_flow.request_report(task["id"], BOSS)
+    out = stage_flow.cancel_report(task["id"])
+    assert out["stage"] == "진행중" and out["report_to"] is None
+    assert "보고 취소" in _kinds(task)
+
+
+def test_보고결정이_아니면_승인할_수_없다(task):
+    for fn in (stage_flow.approve, stage_flow.cancel_report):
+        with pytest.raises(StageError):
+            fn(task["id"])
+    with pytest.raises(StageError):
+        stage_flow.reject(task["id"], "사유")
+
+
+def test_완료_전에_요청을_정리한다(task):
+    stage_flow.request_report(task["id"], BOSS)
+    stage_flow.before_complete(task["id"])
+    row = _row(task)
+    assert row["stage"] == "진행중" and row["report_to"] is None
+    assert "보고 취소" in _kinds(task)
+
+
+def test_보고결정이_아니면_완료_전_정리는_아무것도_안_한다(task):
+    stage_flow.start(task["id"])
+    before = _kinds(task)
+    stage_flow.before_complete(task["id"])
+    assert _kinds(task) == before
+
+
+# ── 드랍존·완료와 기존 코드 ─────────────────────────────
+
+def test_드랍존_업무는_시작할_수_없다(task):
+    db.update_task(task["id"], status="보류")
+    with pytest.raises(StageError):
+        stage_flow.start(task["id"])
+    with pytest.raises(StageError):
+        stage_flow.request_report(task["id"], BOSS)
+
+
+def test_기존_길로_드랍존을_오가도_단계가_남는다(task):
+    stage_flow.request_report(task["id"], BOSS)
+    db.update_task(task["id"], status="보류")
+    db.update_task(task["id"], status="진행중")
+    row = _row(task)
+    assert row["stage"] == "보고결정" and row["report_to"] == BOSS

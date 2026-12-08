@@ -134,8 +134,36 @@ def get_conn():
     conn.execute("PRAGMA foreign_keys=ON")
     if not _SCHEMA_READY:
         _ensure_schema(conn)
+        _ensure_stage_columns(conn)
         _SCHEMA_READY = True
     return conn
+
+
+#: 업무의 단계 칸 (stage.py). 비면 대기.
+_STAGE_COLUMNS = ("stage", "started_at", "report_to", "report_at")
+
+
+def _ensure_stage_columns(conn):
+    """단계 칸을 **없을 때만** 더한다.
+
+    ⚠️ `SCHEMA_VERSION` 을 올리지 않는다. watcher2 는 기존 서비스와 같은 DB 를
+    쓰는데, 개발 중 main 이 자기 칸을 더하며 번호를 올릴 수 있다. watcher2 가
+    공유 DB 의 번호를 먼저 올려 두면 main 의 마이그레이션이 **조용히 건너뛰어진다**
+    (docs/adr/0003). 그래서 번호와 떼어 칸 목록을 직접 본다 — 이미 있으면 읽기만
+    하고 끝난다. 전환 때 정식 번호를 매긴다.
+    """
+    try:
+        have = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
+    except Exception:
+        return
+    missing = [c for c in _STAGE_COLUMNS if c not in have]
+    for col in missing:
+        try:
+            conn.execute(f"ALTER TABLE tasks ADD COLUMN {col} TEXT")
+        except sqlite3.OperationalError:
+            pass    # 다른 프로세스가 방금 더했다
+    if missing:
+        conn.commit()
 
 
 # 스키마를 한 번 올리면 이 번호를 DB 에 적어 둔다. **칼럼이나 표를 더할 때마다
