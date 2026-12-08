@@ -191,3 +191,33 @@ def test_모달_단계_버튼과_저장_줄이_제목_위에(baked):
     assert body.index('<div class="stage-actions"></div>') < title
     assert body.index('<div class="modal-actions') < title
     assert body.index("modal-btn-save") < title and body.index('class="btn-cancel"') < title
+
+
+def _js_fn(html, name):
+    i = html.index(f"function {name}(")
+    return html[i: html.index("\n}\n", i)]
+
+
+def test_옮긴_뒤_페이지를_통째로_다시_받지_않는다(baked):
+    """카드·상세창에서 단계를 바꾸면 1.3MB 페이지를 다시 받았다(0.5초 기다린 뒤).
+    이제 바뀐 카드 한 장만 받아 제자리에서 옮긴다."""
+    html = baked()
+    for fn in ("stageAction", "completeTask", "patchTaskDropzone", "uncompleteTask"):
+        body = _js_fn(html, fn)
+        assert "refreshCard(" in body, fn
+        assert "forceRefresh" not in body, fn
+    assert "function applyCard(" in html and "/card'" in html
+
+
+def test_상세창은_브라우저_폭의_절반():
+    src = (ROOT / "dashboard_html.py").read_text(encoding="utf-8")
+    css = src[src.index(".modal.wide {{"):]
+    assert "width: max(520px, 50vw);" in css[:200]
+
+
+def test_Ver1_Ver2_오가는_버튼(baked):
+    """새로고침 버튼 옆에서 두 화면을 오간다(2026-12-08 사용자 요청)."""
+    v1 = baked()
+    assert 'class="ver-switch" href="/branup/branup-watcher2/"' in v1 and "Ver2 →</a>" in v1
+    v2 = baked(BRANUP_ROLE="secondary")
+    assert 'class="ver-switch" href="/branup/branup-watcher/"' in v2 and "← Ver1</a>" in v2

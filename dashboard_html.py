@@ -179,6 +179,53 @@ def render_stage_card(t, p, task_lookup=None, project_lookup=None, file_counts=N
                        extra_cls=cls, extra_html="".join(chips), foot_html=mini_moves(t))
 
 
+def card_payload(task_id):
+    """업무 한 장 — 화면이 페이지를 통째로 다시 받지 않고 카드만 바꿔 끼운다.
+
+    `{"task": 모달 데이터, "column": 들어갈 칸, "html": 카드}`. 칸은 단계 보드의
+    waiting·doing·report·done7 과 장기지연(long_delayed)·드랍존(dropzone).
+    업무가 없으면 None.
+    """
+    from db import get_task_by_id, get_task_by_display_num, get_series
+    import stage_flow as _stage_flow
+    t = get_task_by_id(task_id)
+    if not t:
+        return None
+    t = dict(t)
+    if t.get("series_id"):
+        s = get_series(t["series_id"])
+        if s:
+            t["_series_label"] = series_label(t.get("series_seq") or 1, s["total_count"])
+    task_lookup = {}
+    for rn in (t.get("related_tasks") or "").split(","):
+        rn = rn.strip()
+        if rn.isdigit():
+            r = get_task_by_display_num(int(rn))
+            if r:
+                task_lookup[int(rn)] = r
+    project_lookup = {p["id"]: p for p in get_projects()}
+    file_counts = get_task_file_counts()
+    if t.get("status") == "완료":
+        try:
+            cd = datetime.strptime((t.get("closed_at") or "")[:10], "%Y-%m-%d").date()
+        except ValueError:
+            cd = _date.today()
+        col = "done7"
+        html = render_completed_card(t, cd, "최근 7일", task_lookup, project_lookup,
+                                     file_counts, foot_html=mini_moves(t))
+    elif t.get("status") == "보류":
+        col = "dropzone"
+        html = render_card(t, dday(t.get("due_at")), task_lookup, project_lookup,
+                           file_counts, extra_cls="dz")
+    else:
+        p = _stage.place(t, _date.today())
+        col = p.column
+        html = render_stage_card(t, p, task_lookup, project_lookup, file_counts)
+    data = {k: t.get(k) for k in MODAL_FIELDS}
+    data["stage_log"] = _stage_flow.history([task_id]).get(task_id, [])
+    return {"task": data, "column": col, "html": html}
+
+
 def dday_label(dd):
     if dd is None: return "미정"
     if dd < 0:     return f"D+{abs(dd)}"
@@ -989,6 +1036,14 @@ def render():
 </div>
 </details>"""
 
+    # Ver1(기존)·Ver2(watcher2)를 오가는 버튼 — 새로고침 옆.
+    if _role.is_secondary():
+        ver_switch_html = ('<a class="ver-switch" href="/branup/branup-watcher/" '
+                           'title="기존 대시보드(마감일 기준)">← Ver1</a>')
+    else:
+        ver_switch_html = ('<a class="ver-switch" href="/branup/branup-watcher2/" '
+                           'title="새 대시보드(대기·진행중·보고/결정·완료)">Ver2 →</a>')
+
     # watcher2 는 텔레그램을 쓰지 않는다(role.py) — 주간리포트 보내기와 에이전트를 감춘다.
     if _role.is_secondary():
         weekly_btn_html = ('<span class="secondary-note" title="주간리포트·에이전트는 '
@@ -1038,6 +1093,9 @@ body {{
 .header .sub {{ color: #8b949e; font-size: 13px; margin-top: 4px; }}
 .header .refresh-btn {{ background: none; border: 1px solid #30363d; color: #c9d1d9; cursor: pointer; font-size: 18px; padding: 2px 8px; border-radius: 6px; margin-left: 10px; vertical-align: middle; }}
 .header .refresh-btn:hover {{ background: #21262d; border-color: #58a6ff; color: #58a6ff; }}
+.header .ver-switch {{ display: inline-block; margin-left: 8px; padding: 3px 12px; font-size: 13px; font-weight: 700;
+    color: #58a6ff; border: 1px solid #1f6feb; border-radius: 6px; text-decoration: none; vertical-align: middle; }}
+.header .ver-switch:hover {{ background: #1f6feb; color: #fff; }}
 .filters {{
     display: flex; gap: 8px; padding: 12px 32px;
     background: #16181d; border-bottom: 1px solid #2a2d3a;
@@ -1278,8 +1336,8 @@ body {{
    나중에 적용하므로, min-width 를 쓰면 폭 400px 짜리 화면에서도 520px 를
    밀어붙여 가로 스크롤이 생긴다. max() 는 max-width 에 지므로 안전하다. */
 .modal.wide {{
-    width: max(520px, 100vw / 3);
-    max-width: 90%;
+    width: max(520px, 50vw);
+    max-width: 92%;
 }}
 .modal-header {{
     padding: 20px 24px 12px;
@@ -1444,6 +1502,8 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {{
 /* 단계 보드: auto-fill 은 넓은 화면에 빈 칸 자리를 남겨 카드 4개가 좁게 붙는다.
    auto-fit 은 빈 자리를 접어 네 칸이 폭을 나눠 갖는다(좁은 화면은 그대로 줄바꿈). */
 .stage-board {{ grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }}
+.card.just-moved {{ animation: justMoved 1.2s ease-out; }}
+@keyframes justMoved {{ 0% {{ box-shadow: 0 0 0 2px #58a6ff; }} 100% {{ box-shadow: 0 0 0 0 transparent; }} }}
 .mini-moves {{ display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }}
 .mini-move {{ padding: 4px 10px; font-size: 12px; font-weight: 600; color: #c9d1d9;
     background: #232734; border: 1px solid #30363d; border-radius: 6px; cursor: pointer; }}
@@ -2000,7 +2060,7 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {{
 </head>
 <body>
 <div class="header">
-    <h1>📊 브랜업 대시보드<span id="whoami"></span> <button class="refresh-btn" onclick="forceRefresh()" title="강력 새로고침">🔄</button></h1>
+    <h1>📊 브랜업 대시보드<span id="whoami"></span> <button class="refresh-btn" onclick="forceRefresh()" title="강력 새로고침">🔄</button>{ver_switch_html}</h1>
     <div class="sub">마지막 갱신: {now_str} | 진행 <span id="hdr-active">{total}</span>건 · 완료 <span id="hdr-done">{done_count}</span>건</div>
 </div>
 <div class="filters">{filter_btns}{weekly_btn_html}<span class="search-box"><input type="text" id="searchInput" class="search-input" placeholder="업무 검색..." onkeydown="if(event.key==='Enter')runSearch()" oninput="if(!this.value)clearSearch()"><button class="search-btn" onclick="runSearch()" title="검색">🔍</button><button class="search-clear" onclick="clearSearch()" title="검색 해제" style="display:none">✕</button></span></div>
@@ -3426,6 +3486,87 @@ function rejectTask(id) {{
     stageAction(id, 'reject', {{ reason: reason }}, '반려했습니다 — 진행중으로 돌아갑니다');
 }}
 
+// ── 바뀐 카드 한 장만 받아 제자리에서 옮긴다 ──
+// 예전에는 바꿀 때마다 0.5초 기다렸다 페이지(1MB 넘음)를 통째로 다시 받았고, 서버가
+// 새 화면을 굽기 전에 도착하면 옛 화면이 그대로 보였다. 이제 /tasks/<id>/card 로
+// 카드 한 장만 받는다. 페이지는 서버가 뒤에서 굽는다 — 다음에 열 때 맞는다.
+function refreshCard(id, okMsg, opts) {{
+    opts = opts || {{}};
+    return fetch(API + '/tasks/' + id + '/card', {{ credentials: 'same-origin' }})
+    .then(function(r) {{ return r.json(); }})
+    .then(function(p) {{
+        if (p.error || !applyCard(id, p)) {{ forceRefresh(); return; }}
+        if (okMsg) showToast(okMsg);
+        var m = modalStack.find(function(x) {{ return x.taskId === id; }});
+        if (m) {{
+            if (opts.closeModal) closeModal(m.el);
+            else populateModal(m.el, Object.assign({{}}, p.task));
+        }}
+    }})
+    .catch(function() {{ forceRefresh(); }});
+}}
+
+function applyCard(id, p) {{
+    var target = document.querySelector('.column[data-col="' + p.column + '"]');
+    if (!target) return false;          // 접이식 섹션이 아직 없는 칸 → 통째로 다시
+    TASKS_DATA[id] = p.task;
+    var tmp = document.createElement('div');
+    tmp.innerHTML = p.html.trim();
+    var card = tmp.firstElementChild;
+    var old = document.querySelectorAll('.column[data-col] .card[data-task-id="' + id + '"]');
+    var froms = [];
+    old.forEach(function(c) {{ froms.push(c.parentElement); c.remove(); }});
+    var header = target.querySelector('.col-header');
+    var empty = target.querySelector('.empty');
+    if (empty) empty.remove();
+    if (header && header.nextSibling) target.insertBefore(card, header.nextSibling);
+    else target.appendChild(card);
+    froms.forEach(function(col) {{
+        if (col && !col.querySelector('.card') && !col.querySelector('.empty')) {{
+            var e = document.createElement('div');
+            e.className = 'empty';
+            e.textContent = '없음';
+            col.appendChild(e);
+        }}
+    }});
+    applyFiltersToCard(card);
+    markMine();
+    updateCounts();
+    card.classList.add('just-moved');
+    setTimeout(function() {{ card.classList.remove('just-moved'); }}, 1200);
+    return true;
+}}
+
+function removeCard(id) {{
+    document.querySelectorAll('.column[data-col] .card[data-task-id="' + id + '"]').forEach(function(c) {{ c.remove(); }});
+    delete TASKS_DATA[id];
+    updateCounts();
+}}
+
+// 새로 끼운 카드에도 지금 걸린 필터(직원·프로젝트·검색·통계 카드)를 그대로 건다.
+function applyFiltersToCard(card) {{
+    var show = true;
+    if (typeof currentProjectId !== 'undefined' && currentProjectId) {{
+        var t = TASKS_DATA[card.getAttribute('data-task-id')];
+        if (!t || t.project_id !== currentProjectId) show = false;
+    }}
+    var name = sessionStorage.getItem('branup_filter') || 'ALL';
+    var btn = document.querySelector('.filter-btn:not(.proj).active');
+    if (btn) name = btn.textContent.trim();
+    if (show && name.indexOf('긴급') !== -1) {{
+        show = card.getAttribute('data-priority') === '긴급';
+    }} else if (show && name !== 'ALL') {{
+        var a = (card.getAttribute('data-assignee') || '').split(/,\s*/);
+        show = a.indexOf(name) !== -1 || a.indexOf('모두') !== -1;
+    }}
+    card.classList.toggle('hidden', !show);
+    var inp = document.getElementById('searchInput');
+    var q = ((inp && inp.value) || '').trim().toLowerCase();
+    card.classList.toggle('search-hidden', !!q && card.textContent.toLowerCase().indexOf(q) === -1);
+    var cardCls = (typeof currentCategory !== 'undefined' && currentCategory) ? CARD_CATS[currentCategory] : null;
+    card.classList.toggle('cat-hidden', !!cardCls && !card.classList.contains(cardCls));
+}}
+
 // ── 카드 미니 버튼: 모달을 열지 않고 칸을 옮긴다 ──
 var CARD_MOVE_MSG = {{
     'start': '진행중으로 옮겼습니다', 'unstart': '대기로 옮겼습니다',
@@ -3485,8 +3626,7 @@ function stageAction(id, action, body, okMsg) {{
     .then(function(r) {{ return r.json(); }})
     .then(function(task) {{
         if (task.error) {{ showToast(task.error, true); return; }}
-        showToast(okMsg || '바꿨습니다');
-        setTimeout(function() {{ forceRefresh(); }}, 500);
+        refreshCard(id, okMsg || '바꿨습니다');
     }})
     .catch(function() {{ showToast('⚠️ API 서버 연결 필요', true); }});
 }}
@@ -3521,8 +3661,7 @@ function completeTask(btnEl) {{
     .then(function(r) {{ return r.json(); }})
     .then(function(task) {{
         if (task.error) {{ showToast('완료 처리 실패', true); return; }}
-        showToast('완료 처리되었습니다!');
-        setTimeout(function() {{ forceRefresh(); }}, 500);
+        refreshCard(m.taskId, '완료 처리되었습니다!', {{ closeModal: true }});
     }}).catch(function() {{ showToast('⚠️ API 서버 연결 필요', true); }});
 }}
 
@@ -3547,8 +3686,7 @@ function patchTaskDropzone(taskId, action, okMsg) {{
     .then(function(r) {{ return r.json(); }})
     .then(function(task) {{
         if (task.error) {{ showToast('오류: ' + task.error, true); return; }}
-        showToast(okMsg);
-        setTimeout(function() {{ forceRefresh(); }}, 500);
+        refreshCard(taskId, okMsg, {{ closeModal: true }});
     }})
     .catch(function() {{ showToast('⚠️ API 서버 연결 필요', true); }});
 }}
@@ -3562,8 +3700,7 @@ function uncompleteTask(btnEl) {{
     .then(function(r) {{ return r.json(); }})
     .then(function(task) {{
         if (task.error) {{ showToast('완료취소 실패', true); return; }}
-        showToast('완료가 취소되었습니다!');
-        setTimeout(function() {{ forceRefresh(); }}, 500);
+        refreshCard(m.taskId, '완료가 취소되었습니다!', {{ closeModal: true }});
     }}).catch(function() {{ showToast('⚠️ API 서버 연결 필요', true); }});
 }}
 

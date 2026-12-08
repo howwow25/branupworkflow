@@ -23,6 +23,7 @@
   /api/tasks/<id>/reject         → 반려 → 진행중 ({"reason"} 필수) — 대상 본인만
   /api/tasks/<id>/report-cancel  → 요청 취소 → 진행중
   /api/tasks/<id>/reopen-report  → 완료 → 보고/결정 ({"to", "note"}) — 완료 취소 후 다시 요청
+  GET /api/tasks/<id>/card       → {"task", "column", "html"} — 카드 한 장(화면이 제자리에서 옮김)
   잘못된 요청(대상이 담당자·퇴사자 등)은 400.
 
 두 번째 인스턴스(BRANUP_ROLE=secondary, role.py):
@@ -94,6 +95,13 @@ def _spawn_bake(running: list, cmd: list, env: dict) -> None:
         alive = [p for p in running if p.poll() is None]
         running[:] = alive
         if alive:
+            # 굽는 중이면 그 굽기는 이미 DB 를 읽었다 — 지금 변경이 빠진다.
+            # 끝나면 **한 번 더** 굽는다(여러 번 와도 한 번).
+            key = id(running)
+            if key not in _BAKE_AGAIN:
+                _BAKE_AGAIN.add(key)
+                threading.Thread(target=_bake_after, args=(running, alive[-1], cmd, env),
+                                 daemon=True).start()
             return
     try:
         proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL,
@@ -103,6 +111,19 @@ def _spawn_bake(running: list, cmd: list, env: dict) -> None:
     except Exception as e:
         # 굽기는 덤이다 — 실패해도 저장은 끝났다. 로그(api-날짜.err)에만 남긴다.
         print(f"[refresh] 화면 굽기를 띄우지 못함: {e}", file=sys.stderr)
+
+
+_BAKE_AGAIN: set = set()
+
+
+def _bake_after(running: list, proc, cmd: list, env: dict) -> None:
+    try:
+        proc.wait()
+    except Exception:
+        pass
+    with _BAKE_LOCK:
+        _BAKE_AGAIN.discard(id(running))
+    _spawn_bake(running, cmd, env)
 
 
 def refresh_pages() -> None:
@@ -364,6 +385,17 @@ class APIHandler(BaseHTTPRequestHandler):
                 self._send_json(proj)
             else:
                 self._send_json({"error": "project not found"}, 404)
+            return
+
+        # /api/tasks/<id>/card → 카드 한 장(화면이 제자리에서 옮긴다)
+        m = re.match(r'^/api/tasks/([^/]+)/card$', path)
+        if m:
+            import dashboard_html
+            out = dashboard_html.card_payload(unquote(m.group(1)))
+            if out is None:
+                self._send_json({"error": "task not found"}, 404)
+            else:
+                self._send_json(out)
             return
 
         # /api/tasks/<id>/files → 업무 파일 목록

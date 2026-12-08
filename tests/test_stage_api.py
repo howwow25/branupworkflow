@@ -212,3 +212,37 @@ def test_완료에서_보고결정으로_되돌리는_길(base, task):
     assert code == 400
     code, out = _post(base, f"/api/tasks/{tid}/reopen-report", {"to": "정경원"})
     assert code == 200 and out["status"] == "진행중" and out["stage"] == "보고결정"
+
+
+def _get_json(base, path):
+    try:
+        with urllib.request.urlopen(base + path) as r:
+            return r.status, json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read().decode("utf-8"))
+
+
+def test_카드_한_장을_돌려준다(base, task):
+    """카드를 옮길 때 페이지를 통째로 다시 받지 않고 이 한 장만 받아 바꿔 끼운다."""
+    tid = task["id"]
+    code, out = _get_json(base, f"/api/tasks/{tid}/card")
+    assert code == 200 and out["column"] == "waiting"
+    assert 'data-task-id="' + tid + '"' in out["html"] and "API 업무" in out["html"]
+    assert "'start')" in out["html"]
+    assert out["task"]["id"] == tid and "stage_log" in out["task"]
+
+    _post(base, f"/api/tasks/{tid}/start")
+    assert _get_json(base, f"/api/tasks/{tid}/card")[1]["column"] == "doing"
+    _post(base, f"/api/tasks/{tid}/report", {"to": "정경원"})
+    out = _get_json(base, f"/api/tasks/{tid}/card")[1]
+    assert out["column"] == "report" and 'data-report-to="정경원"' in out["html"]
+    _post(base, f"/api/tasks/{tid}/approve", {}, who="boss")
+    out = _get_json(base, f"/api/tasks/{tid}/card")[1]
+    assert out["column"] == "done7" and "'reopen-report')" in out["html"]
+
+
+def test_드랍존_카드와_없는_업무(base, task):
+    tid = task["id"]
+    _post(base, f"/api/tasks/{tid}/dropzone")
+    assert _get_json(base, f"/api/tasks/{tid}/card")[1]["column"] == "dropzone"
+    assert _get_json(base, "/api/tasks/no-such-id/card")[0] == 404
