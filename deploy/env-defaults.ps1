@@ -1,0 +1,54 @@
+﻿# 이 폴더가 어느 인스턴스인가 - 기존 업무 대시보드(branup-watcher) 또는 watcher2.
+#
+#   update.ps1 과 deploy\start-services.ps1 · deploy\register-tasks.ps1 이 **점-소싱**한다.
+#   값은 여기 한 곳에만 둔다 - 배포가 띄운 서버와 재부팅이 띄운 서버가 같게 돌아야 한다
+#   (tests/test_boot_scripts.py).
+#
+# ## watcher2 (2026-12-08)
+#
+# 같은 저장소의 watcher2 브랜치를 htdocs\branup\branup-watcher2 에 clone 해 둔 것이다.
+# **업무 DB 는 기존 것을 같이 쓴다** - 데이터 폴더가 형제 branup-watcher\data 다.
+# 화면은 자기 폴더에 굽고(BRANUP_WEB_DIR), 반복 보충과 텔레그램은 하지 않는다
+# (BRANUP_ROLE=secondary, role.py). 바꾼 뒤에는 기존 화면도 다시 굽는다(BRANUP_PEER_DIR).
+#
+# ## 포트와 주소는 셸 값을 믿지 않는다
+#
+# 예전에는 셸에 이미 있으면 그대로 썼다. 인스턴스가 둘이 되면서 **한 관리자 창에서
+# 기존 update.ps1 을 돌린 뒤 watcher2 의 update.ps1 을 돌리면** 앞의 8800 이 남아
+# watcher2 가 기존 API 를 죽이고 그 포트를 잡는다. 그래서 폴더로만 정한다.
+#
+# 이 파일이 정하는 PowerShell 변수: $InstanceRoot $InstanceName $Port $TaskName $Branch $DashboardUrl
+
+$InstanceRoot = Split-Path -Parent $PSScriptRoot
+$InstanceName = Split-Path -Leaf $InstanceRoot
+
+if ($InstanceName -eq 'branup-watcher2') {
+    $PeerRoot = Join-Path (Split-Path -Parent $InstanceRoot) 'branup-watcher'
+    $PeerDb = Join-Path $PeerRoot 'data\db\branup.db'
+    if (-not (Test-Path $PeerDb)) {
+        throw "기존 업무 DB 가 없습니다: $PeerDb  (watcher2 는 기존 branup-watcher 의 DB 를 같이 씁니다)"
+    }
+    $env:BRANUP_ROLE = 'secondary'
+    $env:BRANUP_DATA_DIR = Join-Path $PeerRoot 'data'
+    $env:BRANUP_WEB_DIR = $InstanceRoot
+    $env:BRANUP_PEER_DIR = $PeerRoot
+    $env:BRANUP_API_PORT = '8801'
+    $env:BRANUP_API_BASE = '/branup/branup-watcher2/api'
+    $TaskName = 'Watcher2-Startup'
+    $Branch = 'watcher2'
+    $DashboardUrl = 'http://toffer.co.kr/branup/branup-watcher2/'
+} else {
+    # 기존 서비스. 데이터 폴더는 이 폴더의 data 로 **무조건** 고정한다 - 비면 dashboard_html
+    # 이 기본 폴백(빈 DB)으로 굽고 api_server 도 빈 DB 를 읽어 업무가 전부 사라진 것처럼
+    # 보인다(2026-11 확인: Machine/User 환경변수가 둘 다 비어 있었다).
+    $env:BRANUP_DATA_DIR = Join-Path $InstanceRoot 'data'
+    foreach ($v in 'BRANUP_ROLE', 'BRANUP_WEB_DIR', 'BRANUP_PEER_DIR') {
+        Remove-Item "Env:$v" -ErrorAction SilentlyContinue
+    }
+    $env:BRANUP_API_PORT = '8800'
+    $env:BRANUP_API_BASE = '/branup/branup-watcher/api'
+    $TaskName = 'Watcher-Startup'
+    $Branch = 'main'
+    $DashboardUrl = 'http://toffer.co.kr/branup/branup-watcher/'
+}
+$Port = [int]$env:BRANUP_API_PORT

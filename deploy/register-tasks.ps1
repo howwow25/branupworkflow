@@ -23,7 +23,8 @@ param([switch]$Remove)
 $ErrorActionPreference = 'Stop'
 
 $Root = Split-Path -Parent $PSScriptRoot
-$TaskName = 'Watcher-Startup'
+# 작업 이름은 폴더로 정해진다 - Watcher-Startup 또는 Watcher2-Startup (env-defaults.ps1).
+. (Join-Path $PSScriptRoot 'env-defaults.ps1')
 
 if (-not ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()
         ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {

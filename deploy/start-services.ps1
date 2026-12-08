@@ -39,11 +39,8 @@ Set-Location $Root
 $LogDir = Join-Path $Root 'logs'
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 
-# ── update.ps1 과 같은 값 ─────────────────────────────────────
-$env:BRANUP_DATA_DIR = Join-Path $Root 'data'
-if (-not $env:BRANUP_API_PORT) { $env:BRANUP_API_PORT = '8800' }
-if (-not $env:BRANUP_API_BASE) { $env:BRANUP_API_BASE = '/branup/branup-watcher/api' }
-$Port = [int]$env:BRANUP_API_PORT
+# ── update.ps1 과 같은 값 (deploy\env-defaults.ps1) ─────────────
+. (Join-Path $PSScriptRoot 'env-defaults.ps1')
 $apiScript = Join-Path $Root 'api_server.py'
 
 $lock = Join-Path $LogDir 'updating.lock'

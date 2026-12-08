@@ -43,6 +43,40 @@ API 로그는 `logs\api-날짜.log/.err`.
 > ⚠️ **서버의 IIS(W3SVC)는 꺼 두어야 한다.** 부팅할 때 아파치보다 먼저 80 포트를
 > 잡으면 아파치 뒤의 앱이 모두 안 된다. `Set-Service W3SVC,WAS -StartupType Disabled`.
 
+### watcher2 — 같은 DB 를 쓰는 두 번째 화면
+
+업무를 **대기 / 진행중 / 보고·결정 / 완료** 로 보여 주는 새 화면이다. 기존 화면을
+건드리지 않고 같은 업무 DB 를 함께 쓴다. 다 되면 기존 것을 이것으로 바꾼다.
+
+| | 기존 | watcher2 |
+|---|---|---|
+| 폴더 | `htdocs\branup\branup-watcher` | `htdocs\branup\branup-watcher2` |
+| 브랜치 | `main` | `watcher2` |
+| API 포트 | 8800 | 8801 |
+| 부팅 작업 | `Watcher-Startup` | `Watcher2-Startup` |
+| 업무 DB | `branup-watcher\data` | **같은 것** (형제 폴더) |
+
+설정은 `deploy\env-defaults.ps1` 이 **폴더 이름을 보고** 정한다. 폴더 이름이
+`branup-watcher2` 면 watcher2, 아니면 기존이다.
+
+처음 한 번 (관리자 창):
+
+```powershell
+cd C:\Bitnami\redmine-4.1.1-3\apache2\htdocs\branup
+git clone -b watcher2 https://github.com/howwow25/branupworkflow.git branup-watcher2
+cd branup-watcher2
+.\update.ps1
+.\deploy\register-tasks.ps1
+```
+
+그리고 `apache-branup-watcher2.conf` 를 `conf\extra\` 에 두고 `httpd.conf` 끝에
+`Include conf/extra/apache-branup-watcher2.conf` → `httpd -t` → 아파치 재시작.
+
+watcher2 가 하지 **않는** 것: 반복 회차 만들기, 텔레그램 주간리포트·에이전트.
+둘이 함께 만들면 회차가 겹치고 같은 알림이 두 번 간다 — 기존 화면이 맡는다.
+watcher2 에서 바꾸면 기존 화면도 바로 다시 굽고, 기존 화면에서 바꾸면 watcher2 가
+1분 안에 알아채고 다시 굽는다.
+
 ## 반복 업무
 
 업무를 만들 때 **🔁 반복**을 켜면 주·월·년 주기로 같은 업무가 생긴다. 횟수를

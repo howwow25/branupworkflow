@@ -17,22 +17,16 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 }
 
 # ── 환경변수 ────────────────────────────────────────────────
-# BRANUP_DATA_DIR 을 이 스크립트 폴더의 data 로 '명시 고정'한다.
-#   운영 api_server 와 서빙되는 index.html 이 모두 <ScriptDir>\data\db\branup.db 를 기준으로 돈다.
-#   과거엔 "머신 환경변수에 이미 있으니 건드리지 말자"고 비워뒀으나, 확인 결과
-#   Machine/User 환경변수가 둘 다 비어 있었다. 그 상태에서 이 값이 없는 셸로 스크립트를
-#   돌리면 dashboard_html.py 가 기본 폴백(빈 DB)으로 페이지를 굽고 api_server 도 빈 DB 를
-#   읽어 "업무가 전부 사라진 것처럼" 보인다. → 셸 세션 유무와 무관하게 항상 고정한다.
-#   (테스트 인스턴스는 <ScriptDir>\..\test\data 로 분리되어 서로 침범하지 않는다.)
-$env:BRANUP_DATA_DIR = Join-Path $ScriptDir 'data'
-if (-not $env:BRANUP_API_PORT) { $env:BRANUP_API_PORT = '8800' }
-if (-not $env:BRANUP_API_BASE) { $env:BRANUP_API_BASE = '/branup/branup-watcher/api' }
-$Port = [int]$env:BRANUP_API_PORT
+# 데이터 폴더·포트·주소·작업 이름·브랜치는 deploy\env-defaults.ps1 한 곳에서 정한다.
+# 이 폴더가 branup-watcher2 면 watcher2 로(기존 DB 를 같이 쓰는 두 번째 서비스),
+# 아니면 기존 업무 대시보드로 돈다. 왜 셸 값을 믿지 않는지도 거기 적었다.
+. (Join-Path $ScriptDir 'deploy\env-defaults.ps1')
 
 Write-Host '[0/5] 적용되는 설정' -ForegroundColor Cyan
 Write-Host "  BRANUP_DATA_DIR = $(if ($env:BRANUP_DATA_DIR) { $env:BRANUP_DATA_DIR } else { '(미설정 → 기본값: <스크립트 상위>\data)' })"
 Write-Host "  BRANUP_API_PORT = $env:BRANUP_API_PORT"
 Write-Host "  BRANUP_API_BASE = $env:BRANUP_API_BASE"
+Write-Host "  instance        = $InstanceName (branch $Branch, role $(if ($env:BRANUP_ROLE) { $env:BRANUP_ROLE } else { 'primary' }))"
 
 # ── git 을 **절대 사람에게 묻지 못하게** 실행한다 (portal/update.ps1 과 같다) ──
 #
@@ -54,7 +48,7 @@ Write-Host '[1/5] Pulling latest from GitHub...' -ForegroundColor Cyan
 Invoke-Git fetch origin
 if ($LASTEXITCODE -ne 0) { throw 'git fetch failed' }
 
-Invoke-Git reset --hard origin/main
+Invoke-Git reset --hard "origin/$Branch"
 if ($LASTEXITCODE -ne 0) { throw 'git reset failed' }
 Write-Host "  now at: $(git log --oneline -1)"
 
@@ -180,12 +174,12 @@ if ($body -match 'task not found') {
 
 # 여기서 띄운 API 는 이 창이 띄운 것이다. 부팅 작업이 없으면 **재부팅하면 API 가
 # 올라오지 않는다** — 화면은 뜨고 저장만 안 되는 채로 (2026-12-06 사무실 이전 때).
-if (-not (Get-ScheduledTask -TaskName 'Watcher-Startup' -ErrorAction SilentlyContinue)) {
+if (-not (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)) {
     Write-Host ''
-    Write-Host '  WARNING: 부팅 시 자동 기동(Watcher-Startup)이 등록되어 있지 않습니다.' -ForegroundColor Yellow
+    Write-Host "  WARNING: 부팅 시 자동 기동($TaskName)이 등록되어 있지 않습니다." -ForegroundColor Yellow
     Write-Host '           한 번만:  .\deploy\register-tasks.ps1' -ForegroundColor Yellow
 }
 
 Write-Host ''
 Write-Host 'Update complete! Ctrl+Shift+R to refresh dashboard' -ForegroundColor Green
-Write-Host '  대시보드: http://toffer.co.kr/branup/branup-watcher/'
+Write-Host "  대시보드: $DashboardUrl"

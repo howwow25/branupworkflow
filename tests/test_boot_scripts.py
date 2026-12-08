@@ -22,27 +22,65 @@ ROOT = Path(__file__).resolve().parent.parent
 UPDATE = (ROOT / "update.ps1").read_text(encoding="utf-8-sig")
 START = (ROOT / "deploy" / "start-services.ps1").read_text(encoding="utf-8-sig")
 REGISTER = (ROOT / "deploy" / "register-tasks.ps1").read_text(encoding="utf-8-sig")
+#: 인스턴스 값(데이터 폴더·포트·주소·작업 이름·브랜치)은 여기 한 곳에만 있다 (watcher2, 2026-12-08).
+ENV = (ROOT / "deploy" / "env-defaults.ps1").read_text(encoding="utf-8-sig")
 
 
-def _default(script: str, var: str) -> str:
-    """`if (-not $env:VAR) { $env:VAR = '값' }` 의 값."""
-    m = re.search(r"if \(-not \$env:%s\) \{ \$env:%s = '([^']*)' \}" % (var, var), script)
-    assert m, f"{var} 기본값을 못 찾았다"
-    return m.group(1)
+def _branch(name: str) -> str:
+    """env-defaults.ps1 의 한 갈래 (watcher2 또는 기존)."""
+    i = ENV.index("if ($InstanceName -eq 'branup-watcher2') {")
+    j = ENV.index("} else {", i)
+    k = ENV.index("$Port = [int]", j)
+    return ENV[i:j] if name == "watcher2" else ENV[j:k]
 
 
-def test_데이터_폴더가_같다():
-    # 둘 다 「스크립트 폴더\data」 로 **무조건** 고정한다 — 비어 있을 때만 채우는 것이
-    # 아니다. 셸에 다른 값이 남아 있어도 그 값을 쓰지 않는다.
-    assert "$env:BRANUP_DATA_DIR = Join-Path $ScriptDir 'data'" in UPDATE
-    assert "$env:BRANUP_DATA_DIR = Join-Path $Root 'data'" in START
-    # start-services 의 $Root 는 deploy 의 한 칸 위 = update.ps1 의 $ScriptDir 이다.
-    assert "$Root = Split-Path -Parent $PSScriptRoot" in START
+def test_세_스크립트가_같은_값을_읽는다():
+    """값을 스크립트마다 적으면 언젠가 한쪽만 고친다. 한 파일을 점-소싱한다."""
+    assert ". (Join-Path $ScriptDir 'deploy\\env-defaults.ps1')" in UPDATE
+    assert ". (Join-Path $PSScriptRoot 'env-defaults.ps1')" in START
+    assert ". (Join-Path $PSScriptRoot 'env-defaults.ps1')" in REGISTER
+    # 스크립트가 따로 값을 정하면 env-defaults 를 덮는다
+    for script in (UPDATE, START):
+        for var in ("BRANUP_DATA_DIR", "BRANUP_API_PORT", "BRANUP_API_BASE"):
+            assert f"$env:{var} =" not in script, var
 
 
-def test_포트와_API_주소_기본값이_같다():
-    for var in ("BRANUP_API_PORT", "BRANUP_API_BASE"):
-        assert _default(UPDATE, var) == _default(START, var), var
+def test_데이터_폴더():
+    # 기존: 이 폴더의 data 로 **무조건** 고정한다 — 셸에 다른 값이 남아 있어도 쓰지 않는다.
+    assert "$env:BRANUP_DATA_DIR = Join-Path $InstanceRoot 'data'" in _branch("main")
+    # watcher2: **기존 서비스의 DB 를 같이 쓴다.** 없으면 멈춘다 — 빈 DB 로 뜨면 업무가
+    # 전부 사라진 것처럼 보인다.
+    w2 = _branch("watcher2")
+    assert "$env:BRANUP_DATA_DIR = Join-Path $PeerRoot 'data'" in w2
+    assert "if (-not (Test-Path $PeerDb))" in w2
+    assert "$InstanceRoot = Split-Path -Parent $PSScriptRoot" in ENV
+
+
+def test_인스턴스마다_포트와_주소():
+    main, w2 = _branch("main"), _branch("watcher2")
+    assert "$env:BRANUP_API_PORT = '8800'" in main
+    assert "$env:BRANUP_API_BASE = '/branup/branup-watcher/api'" in main
+    assert "$env:BRANUP_API_PORT = '8801'" in w2
+    assert "$env:BRANUP_API_BASE = '/branup/branup-watcher2/api'" in w2
+    # 셸 값을 믿지 않는다 — 한 창에서 두 배포를 돌리면 앞의 포트가 남는다
+    assert "if (-not $env:BRANUP_API_PORT)" not in ENV
+
+
+def test_watcher2_의_역할():
+    w2 = _branch("watcher2")
+    for line in ("$env:BRANUP_ROLE = 'secondary'",
+                 "$env:BRANUP_WEB_DIR = $InstanceRoot",
+                 "$env:BRANUP_PEER_DIR = $PeerRoot",
+                 "$Branch = 'watcher2'"):
+        assert line in w2, line
+    # 기존 쪽은 그 값을 지운다 — 같은 창에서 watcher2 를 먼저 돌렸어도 기존이 watcher2 처럼 돌지 않게
+    assert "'BRANUP_ROLE', 'BRANUP_WEB_DIR', 'BRANUP_PEER_DIR'" in _branch("main")
+    assert "$Branch = 'main'" in _branch("main")
+
+
+def test_배포는_자기_브랜치로_맞춘다():
+    assert "Invoke-Git reset --hard \"origin/$Branch\"" in UPDATE
+    assert "origin/main" not in UPDATE
 
 
 def test_띄우는_파일이_같다():
@@ -60,9 +98,11 @@ def test_잠금_파일_자리가_같다():
 
 
 def test_작업_이름이_같다():
-    name = re.search(r"\$TaskName = '([^']+)'", REGISTER).group(1)
-    assert name == "Watcher-Startup"
-    assert f"Get-ScheduledTask -TaskName '{name}'" in UPDATE, "배포 끝의 확인이 다른 이름을 본다"
+    assert "$TaskName = 'Watcher-Startup'" in _branch("main")
+    assert "$TaskName = 'Watcher2-Startup'" in _branch("watcher2")
+    # 스크립트는 이름을 적지 않고 env-defaults 의 것을 쓴다
+    assert not re.search(r"\$TaskName = '", REGISTER)
+    assert "Get-ScheduledTask -TaskName $TaskName" in UPDATE, "배포 끝의 확인이 다른 이름을 본다"
 
 
 def test_부팅_작업은_SYSTEM_이_아니라_등록한_계정으로_돈다():
@@ -78,7 +118,7 @@ def test_한글이_든_ps1_은_BOM_으로_시작한다():
     """Windows PowerShell 5.1 은 BOM 없는 UTF-8 을 cp949 로 읽어 한글 문자열이
     깨진다. 부팅 작업은 `$PSHOME` 의 실행 파일로 돌아서 5.1 일 수 있다."""
     for p in (ROOT / "update.ps1", ROOT / "deploy" / "start-services.ps1",
-              ROOT / "deploy" / "register-tasks.ps1"):
+              ROOT / "deploy" / "register-tasks.ps1", ROOT / "deploy" / "env-defaults.ps1"):
         assert p.read_bytes().startswith(b"\xef\xbb\xbf"), p.name
 
 
