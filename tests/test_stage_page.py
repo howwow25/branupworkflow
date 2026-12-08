@@ -1,0 +1,108 @@
+"""단계 칸 화면 — 업무가 제 단계 칸에 그려지는가.
+
+진행 중인 일이 마감 칸에 묻히던 것을 고치는 화면이다. 오래 끈 진행중 업무가
+장기지연 섹션으로 **사라지면 안 된다.**
+"""
+import os
+import subprocess
+import sys
+from datetime import date, timedelta
+from pathlib import Path
+
+import pytest
+
+import dashboard_html
+import db
+import stage_flow
+
+ROOT = Path(__file__).resolve().parent.parent
+TODAY = date(2026, 12, 8)
+
+
+def _t(title, st=None, due=None):
+    return {"title": title, "status": "진행중", "stage": st, "due_at": due}
+
+
+def test_group_by_stage():
+    tasks = [
+        _t("대기·여유", None, "2026-12-30"),
+        _t("대기·장기지연", None, "2026-11-20"),
+        _t("진행·오래", "진행중", "2026-11-08"),
+        _t("진행·마감없음", "진행중", None),
+        _t("진행·급함", "진행중", "2026-12-09"),
+        _t("보고", "보고결정", "2026-12-10"),
+    ]
+    g = dashboard_html.group_by_stage(tasks, TODAY)
+    names = {k: [t["title"] for t, _ in v] for k, v in g.items()}
+    assert names["waiting"] == ["대기·여유"]
+    assert names["long_delayed"] == ["대기·장기지연"]
+    # 급한 것 먼저, 마감 없음은 맨 뒤 — 오래 끈 진행중도 제 칸에 남는다
+    assert names["doing"] == ["진행·오래", "진행·급함", "진행·마감없음"]
+    assert names["report"] == ["보고"]
+
+
+def _section(html, col):
+    start = html.index(f'data-col="{col}"')
+    nxt = html.find('<div class="column"', start + 1)
+    return html[start: nxt if nxt != -1 else len(html)]
+
+
+@pytest.fixture()
+def baked(tmp_path):
+    room = db.upsert_room("page-room", "web", "화면 시험")
+    soon = (date.today() + timedelta(days=5)).isoformat()
+    doing = db.create_task(room["id"], title="진행중인일XYZ", assignee="이향석",
+                           due_at=soon)
+    stage_flow.start(doing["id"])
+    rep = db.create_task(room["id"], title="결정기다림XYZ", assignee="이향석",
+                         due_at=soon)
+    stage_flow.request_report(rep["id"], "정경원")
+    db.create_task(room["id"], title="아직안함XYZ", assignee="이향석", due_at=soon)
+
+    def bake(**extra):
+        web = tmp_path / ("web-" + "-".join(extra) if extra else "web")
+        web.mkdir(exist_ok=True)
+        env = {**os.environ, "BRANUP_WEB_DIR": str(web),
+               "BRANUP_SKIP_BACKFILL": "1", "PYTHONIOENCODING": "utf-8", **extra}
+        env.pop("BRANUP_API_URL", None)
+        r = subprocess.run([sys.executable, str(ROOT / "dashboard_html.py")],
+                           env=env, capture_output=True, timeout=120)
+        assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
+        return (web / "index.html").read_text(encoding="utf-8")
+    return bake
+
+
+def test_업무가_제_단계_칸에_그려진다(baked):
+    html = baked()
+    for col in ("waiting", "doing", "report", "done7"):
+        assert f'data-col="{col}"' in html
+    assert "진행중인일XYZ" in _section(html, "doing")
+    assert "결정기다림XYZ" in _section(html, "report")
+    assert "아직안함XYZ" in _section(html, "waiting")
+    assert 'data-report-to="정경원"' in _section(html, "report")
+    for gone in ('data-col="today"', 'data-col="d3"', 'data-col="upcoming"'):
+        assert gone not in html
+
+
+def test_watcher2_는_텔레그램_버튼을_감춘다(baked):
+    assert 'id="weeklyReportBtn"' in baked()
+    html = baked(BRANUP_ROLE="secondary")
+    assert 'id="weeklyReportBtn"' not in html
+    assert 'class="agent-fab' not in html
+
+
+def test_단계_버튼의_따옴표가_살아_있다(baked):
+    """구운 f-문자열이 `\'` 를 `'` 로 먹으면 onclick 이 깨져 버튼이 안 눌린다
+    (2026-12-08 실제로 그랬다 — 시험은 통과하고 화면만 죽었다)."""
+    html = baked()
+    assert r"""onclick="stageAction(\'' + id + '\', \'start\')">""" in html
+    assert r"""onclick="approveTask(\'' + id + '\')">""" in html
+    assert r"""onclick="stageAction('' + id""" not in html
+
+
+def test_모달_머리는_단계를_보인다(baked):
+    """`status` 는 끝나지 않은 업무면 늘 「진행중」이라, 보고/결정 중인 업무도
+    「상태: 진행중」으로 보였다."""
+    html = baked()
+    assert "'<strong>단계:</strong> ' + stageName(task)" in html
+    assert "'<strong>상태:</strong> ' + (task.status" not in html

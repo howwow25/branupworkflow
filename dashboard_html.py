@@ -12,6 +12,8 @@ DATA_DIR = os.environ.get("BRANUP_DATA_DIR",
     str(Path(__file__).parent.parent / "data"))
 sys.path.insert(0, str(Path(__file__).parent))
 import role as _role
+import stage as _stage
+from datetime import date as _date
 #: 구운 화면을 둘 폴더. 기본은 지금 자리(데이터 폴더의 부모)다. watcher2 는 데이터
 #: 폴더를 기존 서비스와 공유하므로 따로 준다 — 안 그러면 기존 화면을 덮어쓴다(role.py).
 WEB_DIR = _role.web_dir(Path(DATA_DIR))
@@ -62,6 +64,8 @@ MODAL_FIELDS = [
     "id", "title", "status", "summary", "feedback", "start_at", "due_at",
     "assignee", "priority", "created_at", "updated_at", "closed_at",
     "display_num", "related_tasks", "project_id", "series_id", "series_seq",
+    # 단계 (stage.py) — 모달이 단계 버튼을 고르려면 있어야 한다
+    "stage", "started_at", "report_to", "report_at",
 ]
 
 
@@ -94,6 +98,50 @@ def group_tasks(tasks):
     return groups
 
 
+def group_by_stage(tasks, today):
+    """활성 업무를 단계 칸으로 묶는다 (stage.py).
+
+    키: waiting · doing · report · long_delayed. 값은 `(업무, Placement)` 목록이고
+    칸 안에서는 **마감이 급한 것부터**(경과일 큰 것 먼저), 마감 없음은 맨 뒤다.
+    """
+    out = {"waiting": [], "doing": [], "report": [], "long_delayed": []}
+    for t in tasks:
+        p = _stage.place(t, today)
+        if p.column in out:
+            out[p.column].append((t, p))
+    for items in out.values():
+        items.sort(key=lambda x: (x[1].overdue is None,
+                                  -(x[1].overdue if x[1].overdue is not None else 0),
+                                  x[0].get("display_num") or 0))
+    return out
+
+
+def _short_day(iso):
+    """'2026-12-05T..' → '12/05'. 못 읽으면 빈 글자."""
+    if not isinstance(iso, str) or len(iso) < 10:
+        return ""
+    return iso[5:7] + "/" + iso[8:10]
+
+
+def render_stage_card(t, p, task_lookup=None, project_lookup=None, file_counts=None):
+    """단계 칸의 카드. 기존 카드에 지연·장기지연 표시와 시작일·대상을 더한다."""
+    chips = []
+    if p.long_delayed:
+        chips.append('<span class="stage-chip long">장기지연</span>')
+    elif p.delayed:
+        chips.append('<span class="stage-chip late">지연</span>')
+    st = _stage.stage_of(t)
+    if st == _stage.DOING and t.get("started_at"):
+        chips.append(f'<span class="stage-chip info">▶ 시작 {_short_day(t["started_at"])}</span>')
+    if st == _stage.REPORT:
+        chips.append(f'<span class="stage-chip report">→ {esc(t.get("report_to") or "")}'
+                     f' · 요청 {_short_day(t.get("report_at"))}</span>')
+    cls = "is-delayed" if p.delayed else ""
+    dd = -p.overdue if p.overdue is not None else None
+    return render_card(t, dd, task_lookup, project_lookup, file_counts,
+                       extra_cls=cls, extra_html="".join(chips))
+
+
 def dday_label(dd):
     if dd is None: return "미정"
     if dd < 0:     return f"D+{abs(dd)}"
@@ -114,7 +162,7 @@ def esc(s):
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
 
-def render_card(t, dd, task_lookup=None, project_lookup=None, file_counts=None, extra_cls=""):
+def render_card(t, dd, task_lookup=None, project_lookup=None, file_counts=None, extra_cls="", extra_html=""):
     title = esc(t.get("title", ""))
     assignee = esc(t.get("assignee") or "미정")
     due = t.get("due_at", "")
@@ -163,7 +211,9 @@ def render_card(t, dd, task_lookup=None, project_lookup=None, file_counts=None, 
                       f'🔁 {esc(t["_series_label"])}</span>')
 
     cls = f"card {extra_cls}".strip()
-    return f"""<div class="{cls}" data-assignee="{assignee}" data-priority="{prio}" data-task-id="{task_id}" onclick="openModal('{task_id}')">
+    report_attr = (f' data-report-to="{esc(t.get("report_to") or "")}"'
+                   if t.get("report_to") and _stage.stage_of(t) == _stage.REPORT else "")
+    return f"""<div class="{cls}" data-assignee="{assignee}" data-priority="{prio}" data-task-id="{task_id}"{report_attr} onclick="openModal('{task_id}')">
     <span class="dday badge-{css}">#{num}</span>{prio_html}{file_html}{related_html}{project_html}
     <div class="title">{title}</div>
     <div class="meta">
@@ -172,6 +222,7 @@ def render_card(t, dd, task_lookup=None, project_lookup=None, file_counts=None, 
         <span class="due">📅 {due_str}</span>
         {recur_html}
     </div>
+    {'<div class="stage-chips">' + extra_html + '</div>' if extra_html else ''}
 </div>"""
 
 
@@ -658,6 +709,8 @@ def render():
         backfill_series()
     tasks = get_active_tasks()
     groups = group_tasks(tasks)
+    today = _date.today()
+    sgroups = group_by_stage(tasks, today)
     completed = get_completed_tasks()
     c_weeks, c_months = group_completed(completed)
     projects = get_projects()
@@ -679,8 +732,11 @@ def render():
                 _t.get("series_seq") or 1, series_all[_sid]["total_count"])
 
     total = len(tasks)
-    delayed_count = len(groups["delayed"])
-    long_delayed_count = len(groups["long_delayed"])
+    delayed_count = sum(1 for t in tasks if _stage.place(t, today).delayed)
+    long_delayed_count = len(sgroups["long_delayed"])
+    waiting_count = len(sgroups["waiting"])
+    doing_count = len(sgroups["doing"])
+    report_count = len(sgroups["report"])
     today_count = len(groups["today"])
     nodue_count = len(groups["no_due"])
     d3_count = len(groups["d3"])
@@ -736,15 +792,22 @@ def render():
     # ── project_id → project lookup (카드에 프로젝트명 표시용) ──
     project_lookup = {p["id"]: p for p in projects}
 
-    columns = [
-        ("🔥 지연", "delayed", groups["delayed"]),
-        ("⬜ 미정", "no_due", groups["no_due"]),
-        ("🚨 오늘마감", "today", groups["today"]),
-        ("⚠️ D-3", "d3", groups["d3"]),
-        ("📋 D-7", "d7", groups["d7"]),
-        ("🟢 여유", "upcoming", groups["upcoming"]),
+    # 칸은 **단계**다 (stage.py). 마감은 카드의 배지로 남는다.
+    # 완료 칸은 최근 7일만 — 전체 완료 목록은 아래 접이식 섹션에 그대로 있다.
+    done7 = []
+    for _t in completed:
+        _c = (_t.get("closed_at") or "")[:10]
+        try:
+            _cd = datetime.strptime(_c, "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        if (today - _cd).days < 7:
+            done7.append((_t, _cd))
+    stage_columns = [
+        ("⬜ 대기", "waiting", sgroups["waiting"]),
+        ("▶ 진행중", "doing", sgroups["doing"]),
+        ("🗣 보고/결정", "report", sgroups["report"]),
     ]
-
     # ── 간트차트 ──
     gantt_html = render_gantt(active_projects, tasks)
     task_gantt_html = generate_task_gantt(tasks, completed, projects)
@@ -786,16 +849,21 @@ def render():
             f'<div class="proj-done-list">{dp_rows}</div></details>')
 
     col_html = ""
-    for title, key, items in columns:
-        cards_parts = []
-        for t, dd in sorted(items, key=lambda x: x[1] or 999):
-            cards_parts.append(render_card(t, dd, task_lookup, project_lookup, file_counts))
-        cards = "".join(cards_parts)
+    for title, key, items in stage_columns:
+        cards = "".join(render_stage_card(t, p, task_lookup, project_lookup, file_counts)
+                        for t, p in items)
         if not cards:
             cards = '<div class="empty">없음</div>'
         col_html += f"""<div class="column" data-col="{key}">
     <div class="col-header">{title} <span class="count">{len(items)}</span></div>
     {cards}
+</div>"""
+    done7.sort(key=lambda x: x[1], reverse=True)
+    d7_cards = "".join(render_completed_card(t, cd, "최근 7일", task_lookup, project_lookup, file_counts)
+                       for t, cd in done7) or '<div class="empty">없음</div>'
+    col_html += f"""<div class="column" data-col="done7">
+    <div class="col-header">✅ 완료 <span class="col-hint">최근 7일</span> <span class="count">{len(done7)}</span></div>
+    {d7_cards}
 </div>"""
 
     filter_btns = '<button class="filter-btn urgent" onclick="filterAssignee(\'긴급\')">🔥 긴급</button>'
@@ -843,12 +911,13 @@ def render():
 
     # ── 장기지연 (접이식 섹션, 완료된 업무 다음) ──
     long_delayed_html = ""
-    if groups["long_delayed"]:
-        ld_items = sorted(groups["long_delayed"], key=lambda x: x[1])
-        ld_cards = "".join(render_card(t, dd, task_lookup, project_lookup, file_counts) for t, dd in ld_items)
+    if sgroups["long_delayed"]:
+        # 대기 업무만 온다 — 손대고 있는 일은 제 칸에 남는다 (stage.place).
+        ld_cards = "".join(render_stage_card(t, p, task_lookup, project_lookup, file_counts)
+                           for t, p in sgroups["long_delayed"])
         long_delayed_html = f"""<details class="long-delayed-section" id="longDelayedSection">
 <summary>⏳ 장기지연 <span class="count" id="ld-count">{long_delayed_count}</span>
-<span class="ld-hint">마감 후 {LONG_DELAY_DAYS}일 초과</span></summary>
+<span class="ld-hint">시작하지 않은 채 마감 후 {LONG_DELAY_DAYS}일 초과</span></summary>
 <div class="board">
 <div class="column" data-col="long_delayed">
     <div class="col-header">⏳ 장기지연 <span class="count">{long_delayed_count}</span></div>
@@ -873,6 +942,18 @@ def render():
 </div>
 </div>
 </details>"""
+
+    # watcher2 는 텔레그램을 쓰지 않는다(role.py) — 주간리포트 보내기와 에이전트를 감춘다.
+    if _role.is_secondary():
+        weekly_btn_html = ('<span class="secondary-note" title="주간리포트·에이전트는 '
+                           '기존 대시보드에서 하세요">주간리포트는 기존 대시보드에서</span>')
+        agent_fab_html = ""
+    else:
+        weekly_btn_html = ('<button class="weekly-report-btn" id="weeklyReportBtn" '
+                           'onclick="requestWeeklyReport()" title="선택 직원의 주간리포트 생성">'
+                           '📊 주간리포트</button>')
+        agent_fab_html = ('<button class="agent-fab" id="agentFab" onclick="toggleAgent()" '
+                          'title="에이전트 보드">🤖</button>')
 
     html = f"""<!DOCTYPE html>
 <html lang="ko">
@@ -1826,6 +1907,29 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {{
 }}
 .btn-dropzone:hover {{ background: #5c4880; }}
 .btn-dropzone.disabled {{ opacity: .4; cursor: not-allowed; }}
+/* 단계 (stage.py) */
+.stage-chips {{ display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }}
+.stage-chip {{ font-size: 11px; padding: 1px 6px; border-radius: 4px; background: #21262d; color: #8b949e; }}
+.stage-chip.late {{ background: #4a1d1d; color: #ff7b72; }}
+.stage-chip.long {{ background: #da3633; color: #fff; font-weight: 700; }}
+.stage-chip.report {{ background: #3b2e0e; color: #e3b341; }}
+.card.cat-hidden {{ display: none !important; }}
+.card.is-mine {{ box-shadow: 0 0 0 2px #e3b341; }}
+.stat.mine .num {{ color: #e3b341; }}
+.col-hint {{ font-size: 11px; color: #6e7681; font-weight: 400; }}
+.secondary-note {{ font-size: 12px; color: #6e7681; padding: 0 8px; }}
+.stage-actions {{ display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 10px 0; }}
+.stage-actions:empty {{ display: none; }}
+.stage-now {{ font-size: 13px; color: #8b949e; margin-right: 4px; }}
+.btn-stage {{ background: #1f6feb; color: #fff; border: 0; border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 13px; }}
+.btn-stage.report {{ background: #9e6a03; }}
+.btn-stage.ok {{ background: #238636; }}
+.btn-stage.no {{ background: #da3633; }}
+.btn-stage.ghost {{ background: #30363d; }}
+.btn-stage:disabled {{ opacity: .4; cursor: not-allowed; }}
+.report-ask {{ display: flex; gap: 6px; width: 100%; }}
+.report-ask select, .report-ask input {{ background: #0f1117; color: #c9d1d9; border: 1px solid #30363d; border-radius: 6px; padding: 5px 8px; }}
+.report-ask input {{ flex: 1; }}
 </style>
 </head>
 <body>
@@ -1833,31 +1937,23 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {{
     <h1>📊 브랜업 대시보드<span id="whoami"></span> <button class="refresh-btn" onclick="forceRefresh()" title="강력 새로고침">🔄</button></h1>
     <div class="sub">마지막 갱신: {now_str} | 진행 <span id="hdr-active">{total}</span>건 · 완료 <span id="hdr-done">{done_count}</span>건</div>
 </div>
-<div class="filters">{filter_btns}<button class="weekly-report-btn" id="weeklyReportBtn" onclick="requestWeeklyReport()" title="선택 직원의 주간리포트 생성">📊 주간리포트</button><span class="search-box"><input type="text" id="searchInput" class="search-input" placeholder="업무 검색..." onkeydown="if(event.key==='Enter')runSearch()" oninput="if(!this.value)clearSearch()"><button class="search-btn" onclick="runSearch()" title="검색">🔍</button><button class="search-clear" onclick="clearSearch()" title="검색 해제" style="display:none">✕</button></span></div>
+<div class="filters">{filter_btns}{weekly_btn_html}<span class="search-box"><input type="text" id="searchInput" class="search-input" placeholder="업무 검색..." onkeydown="if(event.key==='Enter')runSearch()" oninput="if(!this.value)clearSearch()"><button class="search-btn" onclick="runSearch()" title="검색">🔍</button><button class="search-clear" onclick="clearSearch()" title="검색 해제" style="display:none">✕</button></span></div>
 <div class="stats" id="statsRow">
-    <div class="stat danger" id="stat-delayed" onclick="filterCategory('delayed')" title="지연 업무만 보기">
+    <div class="stat" id="stat-waiting" onclick="filterCategory('waiting')" title="대기 업무만 보기">
+        <div class="num">{waiting_count}</div>
+        <div class="label">대기</div>
+    </div>
+    <div class="stat" id="stat-doing" onclick="filterCategory('doing')" title="진행중 업무만 보기">
+        <div class="num">{doing_count}</div>
+        <div class="label">진행중</div>
+    </div>
+    <div class="stat warn" id="stat-report" onclick="filterCategory('report')" title="보고/결정 업무만 보기">
+        <div class="num">{report_count}</div>
+        <div class="label">보고/결정</div>
+    </div>
+    <div class="stat danger" id="stat-delayed" onclick="filterCategory('delayed')" title="마감이 지난 업무만 보기 (단계 무관)">
         <div class="num">{delayed_count}</div>
         <div class="label">지연</div>
-    </div>
-    <div class="stat warn" id="stat-nodue" onclick="filterCategory('no_due')" title="마감 미정 업무만 보기">
-        <div class="num">{nodue_count}</div>
-        <div class="label">미정</div>
-    </div>
-    <div class="stat" id="stat-today" onclick="filterCategory('today')" title="오늘 마감 업무만 보기">
-        <div class="num">{today_count}</div>
-        <div class="label">오늘마감</div>
-    </div>
-    <div class="stat" id="stat-d3" onclick="filterCategory('d3')" title="D-3 업무만 보기">
-        <div class="num">{d3_count}</div>
-        <div class="label">D-3</div>
-    </div>
-    <div class="stat" id="stat-d7" onclick="filterCategory('d7')" title="D-7 업무만 보기">
-        <div class="num">{d7_count}</div>
-        <div class="label">D-7</div>
-    </div>
-    <div class="stat" id="stat-upcoming" onclick="filterCategory('upcoming')" title="여유 업무만 보기">
-        <div class="num">{upcoming_count}</div>
-        <div class="label">여유</div>
     </div>
     <div class="stat done" id="stat-done" onclick="filterCategory('done')" title="완료된 업무만 보기">
         <div class="num">{done_count}</div>
@@ -1870,6 +1966,10 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {{
     <div class="stat drop" id="stat-dropzone" onclick="filterCategory('dropzone')" title="드랍존(연기) 업무만 보기">
         <div class="num">{dropzone_count}</div>
         <div class="label">드랍존</div>
+    </div>
+    <div class="stat mine" id="stat-mine" onclick="filterCategory('mine')" title="내가 승인·반려할 보고/결정" style="display:none">
+        <div class="num">0</div>
+        <div class="label">내가 처리할 결정</div>
     </div>
     <button class="cat-clear-btn" id="catClearBtn" onclick="filterCategory(null)" style="display:none">✕ 전체 보기</button>
 </div>
@@ -1901,7 +2001,7 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {{
     <button onclick="openCreateModal();toggleCreateMenu()">📋 새 업무</button>
     <button onclick="openProjectModal();toggleCreateMenu()">📊 새 프로젝트</button>
 </div>
-<button class="agent-fab" id="agentFab" onclick="toggleAgent()" title="에이전트 보드">🤖</button>
+{agent_fab_html}
 <div class="agent-panel" id="agentPanel">
     <div class="agent-messages" id="agentMessages">
         <div class="agent-msg bot">🤖 무엇을 도와드릴까요?
@@ -2042,7 +2142,7 @@ function clearSearch() {{
 }}
 
 function countVisible(col) {{
-    return col.querySelectorAll('.card:not(.hidden):not(.search-hidden)').length;
+    return col.querySelectorAll('.card:not(.hidden):not(.search-hidden):not(.cat-hidden)').length;
 }}
 
 // 완료 업무 총계 (현재 직원/프로젝트/검색 필터 반영, TASKS_DATA 기준)
@@ -2078,12 +2178,9 @@ function countCompleted() {{
 function updateCounts() {{
     // 칸반 컬럼 key → 상단 통계 카드 id
     var statMap = {{
-        'delayed': 'stat-delayed',
-        'no_due': 'stat-nodue',
-        'today': 'stat-today',
-        'd3': 'stat-d3',
-        'd7': 'stat-d7',
-        'upcoming': 'stat-upcoming',
+        'waiting': 'stat-waiting',
+        'doing': 'stat-doing',
+        'report': 'stat-report',
         'long_delayed': 'stat-longdelayed',
         'dropzone': 'stat-dropzone'
     }};
@@ -2117,12 +2214,38 @@ function updateCounts() {{
     if (hdrActive) hdrActive.textContent = activeTotal;
     var hdrDone = document.getElementById('hdr-done');
     if (hdrDone) hdrDone.textContent = doneTotal;
+
+    // 지연: 칸이 아니라 카드 표시다(단계 무관, 장기지연 섹션 포함). 드랍존은 뺀다.
+    var elLate = document.getElementById('stat-delayed');
+    if (elLate) elLate.querySelector('.num').textContent =
+        document.querySelectorAll('.card.is-delayed:not(.dz):not(.hidden):not(.search-hidden)').length;
+    markMine();
+}}
+
+// ── 내가 처리할 결정 ──
+// 대상 이름은 업무 앱 이름이다. 포털이 짝 표로 알려 준다(/auth/watcher-name).
+// 짝이 없으면 포털 이름으로 — 서버의 승인 검사(stage_flow.may_decide)와 같은 규칙.
+var MY_WATCHER = null;
+function markMine() {{
+    var n = 0;
+    document.querySelectorAll('.card[data-report-to]').forEach(function(c) {{
+        var mine = !!MY_WATCHER && c.getAttribute('data-report-to') === MY_WATCHER;
+        c.classList.toggle('is-mine', mine);
+        if (mine && !c.classList.contains('hidden') && !c.classList.contains('search-hidden')) n++;
+    }});
+    var el = document.getElementById('stat-mine');
+    if (el) {{
+        el.querySelector('.num').textContent = n;
+        el.style.display = (MY_WATCHER && document.querySelector('.card.is-mine')) ? '' : 'none';
+    }}
 }}
 
 // ── 카테고리 필터: 통계 카드 클릭 → 해당 항목 리스트만 표시 ──
 // 직원/프로젝트 필터(.hidden)·검색(.search-hidden)과 독립적으로 동작하며,
 // 카드가 아니라 "컬럼/섹션" 단위로 표시를 껐다 켠다 (통계 숫자는 그대로 유지).
-var COLUMN_CATS = ['delayed', 'no_due', 'today', 'd3', 'd7', 'upcoming'];
+var COLUMN_CATS = ['waiting', 'doing', 'report'];
+// 칸이 아니라 카드에 붙은 표시로 거르는 것 — 보드는 그대로 두고 카드만 감춘다.
+var CARD_CATS = {{ 'delayed': 'is-delayed', 'mine': 'is-mine' }};
 var currentCategory = null;
 
 function filterCategory(cat) {{
@@ -2136,8 +2259,8 @@ function filterCategory(cat) {{
     // 통계 카드 활성 표시
     document.querySelectorAll('.stat').forEach(function(s) {{ s.classList.remove('cat-active'); }});
     var statIds = {{
-        'delayed': 'stat-delayed', 'no_due': 'stat-nodue', 'today': 'stat-today',
-        'd3': 'stat-d3', 'd7': 'stat-d7', 'upcoming': 'stat-upcoming',
+        'waiting': 'stat-waiting', 'doing': 'stat-doing', 'report': 'stat-report',
+        'delayed': 'stat-delayed', 'mine': 'stat-mine',
         'done': 'stat-done', 'long_delayed': 'stat-longdelayed', 'dropzone': 'stat-dropzone'
     }};
     if (cat && statIds[cat]) {{
@@ -2150,13 +2273,18 @@ function filterCategory(cat) {{
     // 칸반 보드: 해당 컬럼만 남기고 숨김. 컬럼형 카테고리가 아니면 보드 전체를 숨김
     var mainBoard = document.querySelector('#kanbanView > .board');
     var isColumnCat = cat && COLUMN_CATS.indexOf(cat) !== -1;
+    var cardCls = cat ? CARD_CATS[cat] : null;
     if (mainBoard) {{
-        mainBoard.style.display = (!cat || isColumnCat) ? '' : 'none';
+        mainBoard.style.display = (!cat || isColumnCat || cardCls) ? '' : 'none';
         mainBoard.querySelectorAll('.column[data-col]').forEach(function(col) {{
             var key = col.getAttribute('data-col');
-            col.style.display = (!cat || key === cat) ? '' : 'none';
+            var show = !cat || key === cat || (cardCls && key !== 'done7');
+            col.style.display = show ? '' : 'none';
         }});
     }}
+    document.querySelectorAll('.card').forEach(function(c) {{
+        c.classList.toggle('cat-hidden', !!cardCls && !c.classList.contains(cardCls));
+    }});
 
     // 완료된 업무 / 장기지연 / 드랍존 섹션
     var sections = [
@@ -2167,9 +2295,11 @@ function filterCategory(cat) {{
     sections.forEach(function(pair) {{
         var key = pair[0], el = pair[1];
         if (!el) return;
-        el.style.display = (!cat || key === cat) ? '' : 'none';
+        // 지연은 장기지연 섹션에도 있다 — 같이 보인다
+        var show = !cat || key === cat || (cat === 'delayed' && key === 'long_delayed');
+        el.style.display = show ? '' : 'none';
         // 선택된 접이식 섹션은 자동으로 펼친다
-        if (el.tagName === 'DETAILS') el.open = (cat === key);
+        if (el.tagName === 'DETAILS') el.open = (cat === key) || (cat === 'delayed' && key === 'long_delayed');
     }});
 
     updateCounts();
@@ -2313,6 +2443,13 @@ function askPortalWhoami() {{
         .then(function(me) {{
             if (!me || !me.name) return;
             showWhoami(me.name);
+            fetch(base + '/auth/watcher-name', {{ credentials: 'same-origin' }})
+                .then(function(r) {{ return r.ok ? r.json() : null; }})
+                .catch(function() {{ return null; }})
+                .then(function(w) {{
+                    MY_WATCHER = (w && w.watcher_name) || me.name;
+                    markMine();
+                }});
             // 포털 이름이 업무 담당자 명단에 없으면 이 사람에게 업무를 맡길
             // 수 없다. 숨기지 말고 말해 준다.
             if (ROSTER_NAMES.indexOf(me.name) === -1) {{
@@ -2588,6 +2725,7 @@ function createModalEl() {{
         '<div class="file-limit-info"></div>' +
         '</div>' +
         '<div class="scope-ask" style="display:none"></div>' +
+        '<div class="stage-actions"></div>' +
         '<div class="modal-actions">' +
         '<button class="btn-save modal-btn-save" onclick="saveTask(this)">💾 저장</button>' +
         '<button class="btn-save modal-btn-create" onclick="createTask()" style="display:none">➕ 추가</button>' +
@@ -2626,7 +2764,7 @@ function populateModal(modalEl, task) {{
     modalEl.querySelector('.edit-priority').value = task.priority || '중간';
     modalEl.querySelector('.edit-project').value = task.project_id || '';
     modalEl.querySelector('.modal-meta').innerHTML =
-        '<strong>상태:</strong> ' + (task.status || '진행중') +
+        '<strong>단계:</strong> ' + stageName(task) +
         ' &nbsp;|&nbsp; <strong>생성:</strong> ' + (task.created_at ? task.created_at.slice(0,16).replace('T',' ') : '-') +
         ' &nbsp;|&nbsp; <strong>수정:</strong> ' + (task.updated_at ? task.updated_at.slice(0,16).replace('T',' ') : '-') +
         (task.closed_at ? ' | <strong>완료:</strong> ' + task.closed_at.slice(0,16).replace('T',' ') : '');
@@ -2666,6 +2804,9 @@ function populateModal(modalEl, task) {{
 
     // 연관업무 렌더링
     renderRelatedButtonsInModal(modalEl, task.related_tasks || '');
+
+    // 단계 버튼 (시작 · 보고/결정)
+    renderStageActions(modalEl, task);
 
     // 첨부파일 렌더링
     renderFiles(modalEl, task.id);
@@ -2769,6 +2910,7 @@ function openCreateModal() {{
     modalEl.querySelector('.modal-btn-undropzone').style.display = 'none';
     modalEl.querySelector('.modal-btn-delete').style.display = 'none';
     modalEl.querySelector('.modal-btn-create').style.display = '';
+    modalEl.querySelector('.stage-actions').innerHTML = '';
 
     // 반복 입력은 '새 업무' 에서만 받는다. 기존 업무는 상세 모달에서 설정을
     // 읽기만 하고 멈출 수만 있다 (renderRecurInfo).
@@ -3118,6 +3260,97 @@ function doSaveTask(btnEl, scope) {{
         showToast(task.following_updated
             ? ('저장 완료! 이후 ' + task.following_updated + '개에도 반영했습니다')
             : '저장 완료!');
+        setTimeout(function() {{ forceRefresh(); }}, 500);
+    }})
+    .catch(function() {{ showToast('⚠️ API 서버 연결 필요', true); }});
+}}
+
+// ── 단계 (stage_flow.py) ──
+// 대기 → 시작 → 진행중 → 보고/결정 요청 → 대상이 승인(완료) 또는 반려(진행중).
+function stageName(task) {{
+    if (task.status === '완료') return '완료';
+    if (task.status === '보류') return '드랍존';
+    return (task.stage === '진행중' || task.stage === '보고결정') ? task.stage : '대기';
+}}
+
+function shortDay(iso) {{
+    return iso ? String(iso).slice(5, 10).replace('-', '/') : '';
+}}
+
+function escHtml(s) {{
+    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}}
+
+function renderStageActions(modalEl, task) {{
+    var box = modalEl.querySelector('.stage-actions');
+    if (!box) return;
+    var st = stageName(task);
+    var id = task.id;
+    var h = '';
+    if (st === '대기' || st === '진행중') {{
+        h += '<span class="stage-now">단계: <b>' + st + '</b>' +
+             (task.started_at ? ' · 시작 ' + shortDay(task.started_at) : '') + '</span>';
+        h += st === '대기'
+            ? '<button class="btn-stage" onclick="stageAction(\\'' + id + '\\', \\'start\\')">▶ 시작</button>'
+            : '<button class="btn-stage ghost" onclick="stageAction(\\'' + id + '\\', \\'unstart\\')">⏸ 대기로</button>';
+        h += '<button class="btn-stage report" onclick="showReportAsk(this)">🗣 보고/결정 요청</button>';
+        var owners = String(task.assignee || '').split(',').map(function(x) {{ return x.trim(); }});
+        var opts = ROSTER_NAMES.filter(function(n) {{ return owners.indexOf(n) === -1; }})
+            .map(function(n) {{ return '<option>' + escHtml(n) + '</option>'; }}).join('');
+        h += '<div class="report-ask" style="display:none">' +
+             '<select class="report-to"><option value="">대상 선택</option>' + opts + '</select>' +
+             '<input class="report-note" placeholder="메모 (선택)">' +
+             '<button class="btn-stage report" onclick="sendReport(this, \\'' + id + '\\')">요청 보내기</button></div>';
+    }} else if (st === '보고결정') {{
+        h += '<span class="stage-now">보고/결정: <b>→ ' + escHtml(task.report_to) + '</b>' +
+             (task.report_at ? ' · 요청 ' + shortDay(task.report_at) : '') + '</span>';
+        if (MY_WATCHER && MY_WATCHER === task.report_to) {{
+            h += '<button class="btn-stage ok" onclick="approveTask(\\'' + id + '\\')">✔ 승인</button>';
+            h += '<button class="btn-stage no" onclick="rejectTask(\\'' + id + '\\')">✖ 반려</button>';
+        }}
+        h += '<button class="btn-stage ghost" onclick="stageAction(\\'' + id + '\\', \\'report-cancel\\')">↩ 요청 취소</button>';
+    }}
+    box.innerHTML = h;
+    if (isStaticHost) box.querySelectorAll('button').forEach(function(b) {{ b.disabled = true; }});
+}}
+
+function showReportAsk(btn) {{
+    var ask = btn.parentElement.querySelector('.report-ask');
+    if (ask) ask.style.display = (ask.style.display === 'none') ? '' : 'none';
+}}
+
+function sendReport(btn, id) {{
+    var ask = btn.parentElement;
+    var to = ask.querySelector('.report-to').value;
+    if (!to) {{ showToast('보고/결정 대상을 고르세요', true); return; }}
+    stageAction(id, 'report', {{ to: to, note: ask.querySelector('.report-note').value }},
+                to + '님께 보고/결정을 요청했습니다');
+}}
+
+function approveTask(id) {{
+    var note = prompt('승인합니다. 메모가 있으면 적어 주세요 (선택)', '');
+    if (note === null) return;
+    stageAction(id, 'approve', {{ note: note }}, '승인했습니다 — 완료 처리되었습니다');
+}}
+
+function rejectTask(id) {{
+    var reason = prompt('반려 사유를 적어 주세요', '');
+    if (reason === null) return;
+    if (!reason.trim()) {{ showToast('반려 사유를 적어 주세요', true); return; }}
+    stageAction(id, 'reject', {{ reason: reason }}, '반려했습니다 — 진행중으로 돌아갑니다');
+}}
+
+function stageAction(id, action, body, okMsg) {{
+    fetch(API + '/tasks/' + id + '/' + action, {{
+        method: 'POST', credentials: 'same-origin',
+        headers: {{ 'Content-Type': 'application/json' }},
+        body: JSON.stringify(body || {{}})
+    }})
+    .then(function(r) {{ return r.json(); }})
+    .then(function(task) {{
+        if (task.error) {{ showToast(task.error, true); return; }}
+        showToast(okMsg || '바꿨습니다');
         setTimeout(function() {{ forceRefresh(); }}, 500);
     }})
     .catch(function() {{ showToast('⚠️ API 서버 연결 필요', true); }});

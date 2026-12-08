@@ -129,3 +129,11 @@ def test_watcher2_는_텔레그램_길을_막는다(monkeypatch, base):
     with pytest.raises(urllib.error.HTTPError) as e:
         urllib.request.urlopen(base + "/api/weekly-report?assignee=x")
     assert e.value.code == 403
+
+
+def test_api_가_내주는_화면도_화면_폴더에서(monkeypatch, base, tmp_path):
+    """watcher2 의 데이터 폴더는 기존 것이다 — 거기 dashboard.html 은 **기존 화면**이다."""
+    (tmp_path / "dashboard.html").write_text("WATCHER2-PAGE", encoding="utf-8")
+    monkeypatch.setenv("BRANUP_WEB_DIR", str(tmp_path))
+    with urllib.request.urlopen(base + "/") as r:
+        assert r.read().decode("utf-8") == "WATCHER2-PAGE"

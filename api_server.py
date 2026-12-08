@@ -227,7 +227,9 @@ class APIHandler(BaseHTTPRequestHandler):
 
         # 대시보드 HTML 서빙
         if path == "/" or path == "/dashboard.html" or path == "/index.html":
-            dashboard_path = Path(DATA_DIR) / "dashboard.html"
+            # 구운 화면의 자리는 role.web_dir — watcher2 는 데이터 폴더를 기존과
+            # 공유하므로 거기 dashboard.html 은 **기존 화면**이다.
+            dashboard_path = role.web_dir(Path(DATA_DIR)) / "dashboard.html"
             if dashboard_path.exists():
                 html = dashboard_path.read_text(encoding="utf-8")
                 body = html.encode("utf-8")
