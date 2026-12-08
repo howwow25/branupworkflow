@@ -913,6 +913,9 @@ body {{
 .header .sub {{ color: #8b949e; font-size: 13px; margin-top: 4px; }}
 .header .refresh-btn {{ background: none; border: 1px solid #30363d; color: #c9d1d9; cursor: pointer; font-size: 18px; padding: 2px 8px; border-radius: 6px; margin-left: 10px; vertical-align: middle; }}
 .header .refresh-btn:hover {{ background: #21262d; border-color: #58a6ff; color: #58a6ff; }}
+.header .ver-switch {{ display: inline-block; margin-left: 8px; padding: 3px 12px; font-size: 13px; font-weight: 700;
+    color: #58a6ff; border: 1px solid #1f6feb; border-radius: 6px; text-decoration: none; vertical-align: middle; }}
+.header .ver-switch:hover {{ background: #1f6feb; color: #fff; }}
 .filters {{
     display: flex; gap: 8px; padding: 12px 32px;
     background: #16181d; border-bottom: 1px solid #2a2d3a;
@@ -1832,7 +1835,7 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {{
 </head>
 <body>
 <div class="header">
-    <h1>📊 브랜업 대시보드<span id="whoami"></span> <button class="refresh-btn" onclick="forceRefresh()" title="강력 새로고침">🔄</button></h1>
+    <h1>📊 브랜업 대시보드<span id="whoami"></span> <button class="refresh-btn" onclick="forceRefresh()" title="강력 새로고침">🔄</button><a class="ver-switch" href="/branup/branup-watcher2/" title="새 대시보드(대기·진행중·보고/결정·완료)">Ver2 →</a></h1>
     <div class="sub">마지막 갱신: {now_str} | 진행 <span id="hdr-active">{total}</span>건 · 완료 <span id="hdr-done">{done_count}</span>건</div>
 </div>
 <div class="filters">{filter_btns}<button class="weekly-report-btn" id="weeklyReportBtn" onclick="requestWeeklyReport()" title="선택 직원의 주간리포트 생성">📊 주간리포트</button><span class="search-box"><input type="text" id="searchInput" class="search-input" placeholder="업무 검색..." onkeydown="if(event.key==='Enter')runSearch()" oninput="if(!this.value)clearSearch()"><button class="search-btn" onclick="runSearch()" title="검색">🔍</button><button class="search-clear" onclick="clearSearch()" title="검색 해제" style="display:none">✕</button></span></div>
