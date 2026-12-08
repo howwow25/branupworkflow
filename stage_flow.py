@@ -151,3 +151,17 @@ def before_complete(task_id: str, *, actor=None) -> None:
     if t and stage_of(t) == REPORT:
         _set(task_id, **_clear_report())
         db.add_event(task_id, CANCELLED, {"why": "완료 처리"}, by=actor)
+
+
+def may_decide(task: Dict, actor: Optional[Dict], watcher: Optional[str]) -> bool:
+    """이 사람이 승인·반려할 수 있는가 — **대상 본인만.**
+
+    `watcher` 는 포털 짝 표의 업무 앱 이름(`portal_login.watcher_name`). 짝이 있으면
+    그것으로만 비교한다 — 포털 이름이 우연히 같아도 짝이 다른 사람이면 아니다.
+    짝이 없으면 포털 이름으로. 로그인을 모르면 막는다.
+    """
+    target = _norm(task.get("report_to"))
+    if not actor or not target:
+        return False
+    who = _norm(watcher) if watcher else _norm(actor.get("name"))
+    return who == target

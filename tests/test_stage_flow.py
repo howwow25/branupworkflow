@@ -173,3 +173,18 @@ def test_기존_길로_드랍존을_오가도_단계가_남는다(task):
     db.update_task(task["id"], status="진행중")
     row = _row(task)
     assert row["stage"] == "보고결정" and row["report_to"] == BOSS
+
+
+# ── 승인·반려는 대상 본인만 ─────────────────────────────
+
+@pytest.mark.parametrize("report_to, actor, watcher, ok", [
+    ("정경원", {"id": 1, "name": "정경원"}, "정경원", True),       # 짝 이름이 대상
+    ("정경원", {"id": 1, "name": "대표님"}, "정경원", True),       # 포털 이름이 달라도 짝이 맞으면
+    ("정경원", {"id": 1, "name": "정경원"}, "최유미", False),      # 짝이 다른 사람이면 포털 이름이 같아도 아니다
+    ("정경원", {"id": 1, "name": "정경원"}, None, True),           # 짝이 없으면 포털 이름으로
+    ("정경원", {"id": 1, "name": "최유미"}, None, False),
+    ("정경원", None, "정경원", False),                             # 로그인을 모르면 막는다
+    (None, {"id": 1, "name": "정경원"}, "정경원", False),          # 대상이 없다
+])
+def test_may_decide(report_to, actor, watcher, ok):
+    assert stage_flow.may_decide({"report_to": report_to}, actor, watcher) is ok
