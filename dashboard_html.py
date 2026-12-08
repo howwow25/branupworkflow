@@ -109,6 +109,12 @@ def esc(s):
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
 
+def _script_json(obj) -> str:
+    """`<script>` 안에 박을 JSON. `<` 를 `\\u003c` 로 바꾼다 — 업무 글에 `</script>`
+    가 있으면 JSON 이 거기서 끊기고 뒤의 글이 스크립트로 돈다. JS 가 읽는 값은 같다."""
+    return json.dumps(obj, ensure_ascii=False).replace("<", "\\u003c")
+
+
 def render_card(t, dd, task_lookup=None, project_lookup=None, file_counts=None, extra_cls=""):
     title = esc(t.get("title", ""))
     assignee = esc(t.get("assignee") or "미정")
@@ -593,13 +599,14 @@ def generate_task_gantt(tasks, completed, projects=None):
         else:
             bar_cls = "tg-bar-normal"
 
-        title = t.get("title", "")
+        # 제목·담당자는 사람이 적은 글이다 — HTML 로 그대로 넣으면 `<` 가 태그가 된다.
+        title = esc(t.get("title") or "")
         num = t.get("display_num", "?")
-        assignee = (t.get("assignee") or "미정").split(",")[0].strip()
+        assignee = esc((t.get("assignee") or "미정").split(",")[0].strip())
         task_id = t.get("id", "")
 
         task_rows.append(f'''<div class="tg-task-row" onclick="openModal('{task_id}')">
-    <div class="tg-label-cell" title="#{num} {t.get('title','')}">#{num} {title}</div>
+    <div class="tg-label-cell" title="#{num} {title}">#{num} {title}</div>
     <div class="tg-bar-area" style="width:{total_width}px">
         <div class="tg-bar {bar_cls}" style="left:{left_offset}px;width:{bar_width}px"
              title="#{num} | {assignee} | {s_date} → {e_date}">
@@ -703,12 +710,12 @@ def render():
     # 그 사람에게 업무를 맡길 수 없으니 관리자가 알아야 한다. `미정`·`모두` 는
     # 사람이 아니라서 담당자 필터가 아니라 **명단(ROSTER)** 에서 뽑는다.
     actor_names = sorted(set(ROSTER) - set(RESIGNED))
-    roster_json = json.dumps(actor_names, ensure_ascii=False)
+    roster_json = _script_json(actor_names)
 
     # ── 모든 업무 데이터를 JSON으로 내장 (API 없는 환경에서도 모달 조회 가능) ──
     all_tasks = {t["id"]: {k: t.get(k) for k in MODAL_FIELDS}
                  for t in tasks + completed + dropzone}
-    tasks_json = json.dumps(all_tasks, ensure_ascii=False)
+    tasks_json = _script_json(all_tasks)
 
     # ── 반복 시리즈 JSON (멈춘 것까지. 모달이 "3/10회" 를 적어야 한다) ──
     series_json = json.dumps(
@@ -719,7 +726,7 @@ def render():
          for s in series_all.values()}, ensure_ascii=False)
 
     # ── 프로젝트 데이터 JSON ──
-    projects_json = json.dumps({p["id"]: p for p in projects}, ensure_ascii=False)
+    projects_json = _script_json({p["id"]: p for p in projects})
 
     # ── display_num → task lookup (연관업무 색상 표시용) ──
     task_lookup = {}
