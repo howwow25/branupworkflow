@@ -137,3 +137,18 @@ def test_api_가_내주는_화면도_화면_폴더에서(monkeypatch, base, tmp_
     monkeypatch.setenv("BRANUP_WEB_DIR", str(tmp_path))
     with urllib.request.urlopen(base + "/") as r:
         assert r.read().decode("utf-8") == "WATCHER2-PAGE"
+
+
+def test_watcher2_는_굽기에서도_반복을_채우지_않는다(monkeypatch):
+    """배포(update.ps1)는 굽기를 직접 돌린다 — 그때도 회차를 만들면 안 된다."""
+    import dashboard_html
+    calls = []
+    monkeypatch.setattr(dashboard_html, "backfill_series",
+                        lambda: calls.append(1) or 0)
+    monkeypatch.delenv("BRANUP_SKIP_BACKFILL", raising=False)
+    monkeypatch.setenv("BRANUP_ROLE", "secondary")
+    dashboard_html.render()
+    assert calls == []
+    monkeypatch.delenv("BRANUP_ROLE")
+    dashboard_html.render()
+    assert calls == [1]

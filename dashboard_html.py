@@ -705,7 +705,8 @@ def render():
     # 여기서 쓰면 같은 SQLite 에 쓰는 프로세스가 둘이 되어 잠금으로 부딪친다
     # (실제로 "database is locked" 로 요청이 죽었다). API 서버는 자기 쪽에서
     # 이미 보충하므로 잃는 것이 없다.
-    if not _os_dash.environ.get("BRANUP_SKIP_BACKFILL"):
+    # watcher2(secondary)는 회차를 만들지 않는다 — 한 서비스만 한다(role.py).
+    if not _os_dash.environ.get("BRANUP_SKIP_BACKFILL") and not _role.is_secondary():
         backfill_series()
     tasks = get_active_tasks()
     groups = group_tasks(tasks)
