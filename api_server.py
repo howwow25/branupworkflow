@@ -54,6 +54,7 @@ from recurrence import FREQS, WINDOW, first_open_seq, nth_due, relabel
 from roster import ROSTER, MANAGERS, RESIGNED
 import portal_login
 import role
+import stage_flow
 
 
 PORT = int(os.environ.get("BRANUP_API_PORT", "8800"))
@@ -65,7 +66,9 @@ INLINE_MIMES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
 # 굽기 프로세스 겹침 방지 (_refresh_dashboard)
 _BAKE_LOCK = threading.Lock()
 _BAKING = []
-_PEER_BAKING = []    # 짝(기존 서비스) 화면 굽기. 따로 세야 내 굽기가 밀리지 않는다
+_PEER_BAKING = []
+_STAGE_ACTIONS = ("start", "unstart", "report", "approve", "reject",
+                  "report-cancel")    # 짝(기존 서비스) 화면 굽기. 따로 세야 내 굽기가 밀리지 않는다
 
 
 def _spawn_bake(running: list, cmd: list, env: dict) -> None:
@@ -583,8 +586,13 @@ class APIHandler(BaseHTTPRequestHandler):
             self._handle_project_dropzone(unquote(parts[2]), parts[3] == "dropzone")
             return
 
-        # /api/tasks/<id>/complete
+        # /api/tasks/<id>/start · unstart · report · approve · reject · report-cancel
         task_id, action = self._extract_task_id()
+        if task_id and action in _STAGE_ACTIONS:
+            self._handle_stage(unquote(task_id), action)
+            return
+
+        # /api/tasks/<id>/complete
         if not task_id or action != "complete":
             # /api/tasks/<id>/uncomplete 시도
             if task_id and action == "uncomplete":
@@ -603,10 +611,52 @@ class APIHandler(BaseHTTPRequestHandler):
             return
 
         ts = now_iso()
-        update_task(task_id, status="완료", closed_at=ts, actor=self._actor())
+        actor = self._actor()
+        # 보고/결정이 걸려 있으면 취소로 남긴다 — 승인이 아닌 길로 끝냈다.
+        stage_flow.before_complete(task_id, actor=actor)
+        update_task(task_id, status="완료", closed_at=ts, actor=actor)
         task = get_task_by_id(task_id)
         self._refresh_dashboard()
         self._send_json(task)
+
+    def _handle_stage(self, task_id, action):
+        """단계 이동 (stage_flow.py). 승인·반려는 대상 본인만."""
+        body = self._parse_body() if action in ("report", "approve", "reject") else {}
+        actor = self._actor()
+        task = get_task_by_id(task_id)
+        if not task:
+            self._send_json({"error": "task not found"}, 404)
+            return
+        if action in ("approve", "reject"):
+            watcher = portal_login.watcher_name(self.headers.get("Cookie"))
+            if not stage_flow.may_decide(task, actor, watcher):
+                self._send_json({"error": "보고/결정 대상만 처리할 수 있습니다"}, 403)
+                return
+        try:
+            if action == "start":
+                out = stage_flow.start(task_id, actor=actor)
+            elif action == "unstart":
+                out = stage_flow.unstart(task_id, actor=actor)
+            elif action == "report":
+                out = stage_flow.request_report(
+                    task_id, str(body.get("to") or ""),
+                    str(body.get("note") or ""), actor=actor)
+            elif action == "approve":
+                out = stage_flow.approve(task_id, str(body.get("note") or ""),
+                                         actor=actor)
+            elif action == "reject":
+                out = stage_flow.reject(task_id, str(body.get("reason") or ""),
+                                        actor=actor)
+            else:
+                out = stage_flow.cancel_report(task_id, actor=actor)
+        except stage_flow.StageError as e:
+            self._send_json({"error": str(e)}, 400)
+            return
+        except LookupError:
+            self._send_json({"error": "task not found"}, 404)
+            return
+        self._refresh_dashboard()
+        self._send_json(out)
 
     # ── 파일 업로드/삭제 핸들러 ──────────────────────────
 
@@ -1725,6 +1775,7 @@ class APIHandler(BaseHTTPRequestHandler):
             }
 
         ts = now_iso()
+        stage_flow.before_complete(task["id"], actor=self._actor())
         update_task(task["id"], status="완료", closed_at=ts,
                     actor=self._actor())
         return {

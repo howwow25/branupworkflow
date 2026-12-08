@@ -1,0 +1,176 @@
+"""단계 API — 화면이 누르는 길을 실제 HTTP 로 부른다.
+
+가짜 포털이 쿠키마다 다른 사람을 돌려준다. 승인·반려는 **대상 본인만**,
+로그인을 모르면 막는다.
+"""
+import json
+import threading
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+import api_server
+import db
+import portal_login
+
+PEOPLE = {
+    "owner": ({"id": 7, "name": "이향석"}, "이향석"),
+    "boss": ({"id": 1, "name": "정경원"}, "정경원"),
+    "other": ({"id": 3, "name": "최유미"}, "최유미"),
+}
+
+
+class _Portal(BaseHTTPRequestHandler):
+    def do_GET(self):
+        who = PEOPLE.get(portal_login.token(self.headers.get("Cookie")) or "")
+        if not who:
+            self.send_response(401)
+            self.end_headers()
+            return
+        if self.path == "/api/auth/me":
+            body = who[0]
+        elif self.path == "/api/auth/watcher-name":
+            body = {"watcher_name": who[1]}
+        else:
+            self.send_response(404)
+            self.end_headers()
+            return
+        raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def log_message(self, *a):
+        pass
+
+
+def _serve(handler):
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+@pytest.fixture()
+def base(monkeypatch):
+    portal = _serve(_Portal)
+    root = f"http://127.0.0.1:{portal.server_address[1]}/api/auth"
+    monkeypatch.setattr(portal_login, "PORTAL_ME", root + "/me")
+    monkeypatch.setattr(portal_login, "PORTAL_WATCHER", root + "/watcher-name")
+    portal_login.clear_cache()
+    monkeypatch.setattr(api_server.APIHandler, "_refresh_dashboard",
+                        lambda self: None)
+    srv = _serve(api_server.APIHandler)
+    yield f"http://127.0.0.1:{srv.server_address[1]}"
+    for s in (srv, portal):
+        s.shutdown()
+        s.server_close()
+    portal_login.clear_cache()
+
+
+@pytest.fixture()
+def task():
+    room = db.upsert_room("stage-api-room", "web", "단계 API 시험")
+    return db.create_task(room["id"], title="API 업무", assignee="이향석")
+
+
+def _post(base, path, body=None, who="owner"):
+    headers = {"Content-Type": "application/json"}
+    if who:
+        headers["Cookie"] = f"branup_sso={who}"
+    req = urllib.request.Request(
+        base + path, method="POST",
+        data=json.dumps(body or {}, ensure_ascii=False).encode("utf-8"),
+        headers=headers)
+    try:
+        with urllib.request.urlopen(req) as r:
+            return r.status, json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read().decode("utf-8"))
+
+
+def _kinds(t):
+    return [e["event_type"] for e in db.get_task_events(t["id"])]
+
+
+def test_시작에서_승인까지(base, task):
+    tid = task["id"]
+    code, out = _post(base, f"/api/tasks/{tid}/start")
+    assert code == 200 and out["stage"] == "진행중"
+    code, out = _post(base, f"/api/tasks/{tid}/report",
+                      {"to": "정경원", "note": "확인 부탁"})
+    assert code == 200 and out["stage"] == "보고결정" and out["report_to"] == "정경원"
+    code, out = _post(base, f"/api/tasks/{tid}/approve", {"note": "OK"}, who="boss")
+    assert code == 200 and out["status"] == "완료"
+
+
+def test_대상이_아니면_승인할_수_없다(base, task):
+    tid = task["id"]
+    _post(base, f"/api/tasks/{tid}/report", {"to": "정경원"})
+    code, out = _post(base, f"/api/tasks/{tid}/approve", {}, who="other")
+    assert code == 403 and "대상" in out["error"]
+    code, _ = _post(base, f"/api/tasks/{tid}/approve", {}, who="owner")
+    assert code == 403
+    assert db.get_task_by_id(tid)["stage"] == "보고결정"
+
+
+def test_로그인을_모르면_반려할_수_없다(base, task):
+    tid = task["id"]
+    _post(base, f"/api/tasks/{tid}/report", {"to": "정경원"})
+    code, _ = _post(base, f"/api/tasks/{tid}/reject", {"reason": "x"}, who=None)
+    assert code == 403
+
+
+def test_반려는_사유가_있어야(base, task):
+    tid = task["id"]
+    _post(base, f"/api/tasks/{tid}/report", {"to": "정경원"})
+    code, _ = _post(base, f"/api/tasks/{tid}/reject", {"reason": " "}, who="boss")
+    assert code == 400
+    code, out = _post(base, f"/api/tasks/{tid}/reject", {"reason": "다시"}, who="boss")
+    assert code == 200 and out["stage"] == "진행중"
+
+
+def test_되돌리기와_요청_취소(base, task):
+    tid = task["id"]
+    _post(base, f"/api/tasks/{tid}/start")
+    code, out = _post(base, f"/api/tasks/{tid}/unstart")
+    assert code == 200 and out["stage"] == "대기"
+    _post(base, f"/api/tasks/{tid}/report", {"to": "정경원"})
+    code, out = _post(base, f"/api/tasks/{tid}/report-cancel")
+    assert code == 200 and out["stage"] == "진행중"
+
+
+def test_틀린_요청은_400(base, task):
+    code, out = _post(base, f"/api/tasks/{task['id']}/report", {"to": "이향석"})
+    assert code == 400 and out["error"]
+    code, _ = _post(base, f"/api/tasks/{task['id']}/unstart")
+    assert code == 400
+
+
+def test_없는_업무는_404(base):
+    assert _post(base, "/api/tasks/missing-id/start")[0] == 404
+
+
+def test_보고결정_중_완료하면_요청이_취소된다(base, task):
+    tid = task["id"]
+    _post(base, f"/api/tasks/{tid}/report", {"to": "정경원"})
+    code, out = _post(base, f"/api/tasks/{tid}/complete")
+    assert code == 200 and out["status"] == "완료" and out["report_to"] is None
+    assert "보고 취소" in _kinds(task)
+
+
+def test_명령창_완료도_요청을_취소한다(base, task):
+    tid = task["id"]
+    _post(base, f"/api/tasks/{tid}/report", {"to": "정경원"})
+    _post(base, "/api/agent", {"text": f"{task['display_num']}번 완료"})
+    assert db.get_task_by_id(tid)["status"] == "완료"
+    assert "보고 취소" in _kinds(task)
+
+
+def test_목록에_단계가_실린다(base, task):
+    with urllib.request.urlopen(base + "/api/tasks/list") as r:
+        rows = json.loads(r.read().decode("utf-8"))
+    mine = [t for t in rows if t["id"] == task["id"]][0]
+    assert "stage" in mine and "report_to" in mine
