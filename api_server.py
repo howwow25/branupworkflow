@@ -15,6 +15,19 @@
   GET    /api/series/preview      → 회차의 날짜·제목 미리보기
   POST   /api/agent               → 자연어 에이전트 명령어 처리
 
+단계(watcher2, stage_flow.py) — 모두 POST, 결과는 고친 업무 JSON:
+  /api/tasks/<id>/start          → 대기 → 진행중 (started_at 기록)
+  /api/tasks/<id>/unstart        → 진행중 → 대기 (잘못 누른 것 되돌리기)
+  /api/tasks/<id>/report         → 보고/결정 요청 ({"to": 이름, "note"})
+  /api/tasks/<id>/approve        → 승인 → 완료 ({"note"}) — 대상 본인만, 아니면 403
+  /api/tasks/<id>/reject         → 반려 → 진행중 ({"reason"} 필수) — 대상 본인만
+  /api/tasks/<id>/report-cancel  → 요청 취소 → 진행중
+  잘못된 요청(대상이 담당자·퇴사자 등)은 400.
+
+두 번째 인스턴스(BRANUP_ROLE=secondary, role.py):
+  반복 회차를 만들지 않고, /api/agent · 주간리포트는 403. 고칠 때마다
+  기존 화면도 다시 굽고, 60초마다 DB 가 바뀌었는지 보고 자기 화면을 굽는다.
+
 반복 업무(docs/adr/0001):
   POST /api/tasks 에 `recurrence` 가 있으면 시리즈를 만들고 창을 채운다.
   PATCH /api/tasks/<id> 에 `scope: "following"` 이면 이후 회차까지 고친다.
@@ -86,8 +99,9 @@ def _spawn_bake(running: list, cmd: list, env: dict) -> None:
                                 stderr=subprocess.DEVNULL)
         with _BAKE_LOCK:
             running.append(proc)
-    except Exception:
-        pass
+    except Exception as e:
+        # 굽기는 덤이다 — 실패해도 저장은 끝났다. 로그(api-날짜.err)에만 남긴다.
+        print(f"[refresh] 화면 굽기를 띄우지 못함: {e}", file=sys.stderr)
 
 
 def refresh_pages() -> None:
@@ -119,8 +133,8 @@ def watch_for_changes(interval: float = 60.0) -> None:
             if last is not None and fp != last:
                 refresh_pages()
             last = fp
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"[watch] DB 확인 실패: {e}", file=sys.stderr)
         time.sleep(interval)
 
 
@@ -435,7 +449,9 @@ class APIHandler(BaseHTTPRequestHandler):
         포털에 물어 서버가 정한다 (`portal_login.py`). 그래서 길을 새로 만들어도
         `actor=self._actor()` 만 넘기면 화면 쪽은 손댈 것이 없다.
 
-        알림에서 "본인이 바꾼 것" 을 빼는 데만 쓴다 — 권한 판단에 쓰지 않는다.
+        알림에서 "본인이 바꾼 것" 을 빼는 데 쓰고, 권한 판단에는 **승인·반려에만**
+        쓴다(`_handle_stage` → `stage_flow.may_decide`). 다른 길은 여전히 누구나
+        고칠 수 있다.
         """
         return portal_login.actor(self.headers.get("Cookie"))
 
