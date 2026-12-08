@@ -129,6 +129,37 @@ def _script_json(obj) -> str:
     return json.dumps(obj, ensure_ascii=False).replace("<", "\\u003c")
 
 
+def _mini(task_id, action, label, cls="mini-move", fn="cardMove"):
+    return (f'<button class="{cls}" onclick="{fn}(event, \'{task_id}\', \'{action}\')">'
+            f'{label}</button>')
+
+
+def mini_moves(t):
+    """카드 아래 칸 이동 버튼 — 카드에서 바로 옆 칸으로 옮긴다(참고 UI, 2026-12-08).
+
+    보고/결정 칸에서 완료로 가는 것은 **승인**이다. 대상 본인 카드에서만
+    보이고(`.card.is-mine .mini-approve`), 서버도 대상만 받는다.
+    """
+    tid = esc(str(t.get("id", "")))
+    st = _stage.stage_of(t)
+    if st == _stage.DONE:
+        btns = [_mini(tid, "uncomplete", "↩ 되돌리기")]
+    elif st == _stage.WAITING:
+        btns = [_mini(tid, "start", "진행중 →"),
+                _mini(tid, "report", "보고/결정 →", fn="cardReportAsk"),
+                _mini(tid, "complete", "완료 →")]
+    elif st == _stage.DOING:
+        btns = [_mini(tid, "unstart", "← 대기"),
+                _mini(tid, "report", "보고/결정 →", fn="cardReportAsk"),
+                _mini(tid, "complete", "완료 →")]
+    elif st == _stage.REPORT:
+        btns = [_mini(tid, "report-cancel", "← 진행중"),
+                _mini(tid, "approve", "완료 →", cls="mini-move mini-approve")]
+    else:
+        return ""
+    return '<div class="mini-moves" onclick="event.stopPropagation()">' + "".join(btns) + "</div>"
+
+
 def render_stage_card(t, p, task_lookup=None, project_lookup=None, file_counts=None):
     """단계 칸의 카드. 기존 카드에 지연·장기지연 표시와 시작일·대상을 더한다."""
     chips = []
@@ -145,7 +176,7 @@ def render_stage_card(t, p, task_lookup=None, project_lookup=None, file_counts=N
     cls = "is-delayed" if p.delayed else ""
     dd = -p.overdue if p.overdue is not None else None
     return render_card(t, dd, task_lookup, project_lookup, file_counts,
-                       extra_cls=cls, extra_html="".join(chips))
+                       extra_cls=cls, extra_html="".join(chips), foot_html=mini_moves(t))
 
 
 def dday_label(dd):
@@ -168,7 +199,7 @@ def esc(s):
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
 
-def render_card(t, dd, task_lookup=None, project_lookup=None, file_counts=None, extra_cls="", extra_html=""):
+def render_card(t, dd, task_lookup=None, project_lookup=None, file_counts=None, extra_cls="", extra_html="", foot_html=""):
     title = esc(t.get("title", ""))
     assignee = esc(t.get("assignee") or "미정")
     due = t.get("due_at", "")
@@ -229,6 +260,7 @@ def render_card(t, dd, task_lookup=None, project_lookup=None, file_counts=None, 
         {recur_html}
     </div>
     {'<div class="stage-chips">' + extra_html + '</div>' if extra_html else ''}
+    {foot_html}
 </div>"""
 
 
@@ -273,7 +305,7 @@ def group_completed(tasks):
     return weeks, months
 
 
-def render_completed_card(t, closed_date, label, task_lookup=None, project_lookup=None, file_counts=None):
+def render_completed_card(t, closed_date, label, task_lookup=None, project_lookup=None, file_counts=None, foot_html=""):
     title = esc(t.get("title", ""))
     assignee = esc(t.get("assignee") or "미정")
     closed_str = closed_date.strftime("%m/%d")
@@ -319,6 +351,7 @@ def render_completed_card(t, closed_date, label, task_lookup=None, project_looku
         <span class="assignee">👤 {assignee}</span>
         <span class="due">✅ {closed_str} 완료</span>
     </div>
+    {foot_html}
 </div>"""
 
 
@@ -871,7 +904,8 @@ def render():
     {cards}
 </div>"""
     done7.sort(key=lambda x: x[1], reverse=True)
-    d7_cards = "".join(render_completed_card(t, cd, "최근 7일", task_lookup, project_lookup, file_counts)
+    d7_cards = "".join(render_completed_card(t, cd, "최근 7일", task_lookup, project_lookup, file_counts,
+                                             foot_html=mini_moves(t))
                        for t, cd in done7) or '<div class="empty">없음</div>'
     col_html += f"""<div class="column" data-col="done7">
     <div class="col-header">✅ 완료 <span class="col-hint">최근 7일</span> <span class="count">{len(done7)}</span></div>
@@ -1404,6 +1438,19 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {{
     display: flex; gap: 10px; margin-top: 20px;
     flex-wrap: wrap;
 }}
+.modal-actions.top {{ margin: 4px 0 14px; padding-bottom: 14px; border-bottom: 1px solid #2a2d3a; }}
+.modal-actions.top button {{ padding: 7px 14px; }}
+/* 카드 아래 칸 이동 버튼 */
+.mini-moves {{ display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }}
+.mini-move {{ padding: 4px 10px; font-size: 12px; font-weight: 600; color: #c9d1d9;
+    background: #232734; border: 1px solid #30363d; border-radius: 6px; cursor: pointer; }}
+.mini-move:hover {{ border-color: #58a6ff; color: #fff; }}
+.mini-move:disabled {{ opacity: .45; cursor: not-allowed; }}
+.mini-approve {{ display: none; color: #3fb950; border-color: #238636; }}
+.card.is-mine .mini-approve {{ display: inline-block; }}
+.card-report-ask {{ display: flex; gap: 6px; margin-top: 8px; }}
+.card-report-ask select {{ flex: 1; min-width: 0; padding: 4px 6px; background: #0f1117;
+    color: #e1e4e8; border: 1px solid #30363d; border-radius: 6px; font-size: 12px; }}
 .modal-actions button {{
     padding: 10px 20px; border-radius: 8px;
     font-size: 13px; font-weight: 600;
@@ -2605,6 +2652,8 @@ function requestWeeklyReport() {{
 
     // 저장/완료/삭제 버튼 숨김
     var actions = modal.querySelector('.modal-actions');
+    body.appendChild(actions);   // 업무 모달은 버튼이 위에 있다 — 이 창은 목록 아래로
+    actions.classList.remove('top');
     actions.querySelector('.btn-save').style.display = 'none';
     actions.querySelector('.btn-complete').style.display = 'none';
     actions.querySelectorAll('.btn-dropzone').forEach(function(b) {{ b.style.display = 'none'; }});
@@ -2693,6 +2742,19 @@ function createModalEl() {{
         '</div>' +
         '<div class="modal-body">' +
         '<div class="modal-status modal-meta"></div>' +
+        // 단계·저장 버튼은 제목 바로 위 — 긴 모달 끝까지 내리지 않고 누른다(2026-12-08).
+        '<div class="stage-actions"></div>' +
+        '<div class="modal-actions top">' +
+        '<button class="btn-save modal-btn-save" onclick="saveTask(this)">💾 저장</button>' +
+        '<button class="btn-save modal-btn-create" onclick="createTask()" style="display:none">➕ 추가</button>' +
+        '<button class="btn-complete modal-btn-complete" onclick="completeTask(this)">✅ 완료 처리</button>' +
+        '<button class="btn-dropzone modal-btn-dropzone" onclick="dropzoneTask(this)">📥 드랍존</button>' +
+        '<button class="btn-dropzone modal-btn-undropzone" onclick="undropzoneTask(this)" style="display:none">↩ 드랍존취소</button>' +
+        '<button class="btn-delete modal-btn-delete" onclick="deleteTask(this)">🗑 삭제</button>' +
+        '<button class="btn-uncomplete modal-btn-uncomplete" onclick="uncompleteTask(this)" style="display:none">↩ 완료취소</button>' +
+        '<button class="btn-cancel" onclick="closeModal(this.parentElement.parentElement.parentElement)">취소</button>' +
+        '</div>' +
+        '<div class="scope-ask" style="display:none"></div>' +
         '<div class="modal-field"><label>제목</label><input type="text" class="edit-title" placeholder="업무 제목" oninput="recurPreviewSoon(this)"></div>' +
         '<div class="modal-field"><label>담당자</label><select class="edit-assignee" multiple size="5">' +
         '{''.join(f'<option value="{a}">{a}</option>' for a in sorted_assignees)}' +
@@ -2740,18 +2802,7 @@ function createModalEl() {{
         '<div class="file-list"></div>' +
         '<div class="file-limit-info"></div>' +
         '</div>' +
-        '<div class="scope-ask" style="display:none"></div>' +
-        '<div class="stage-actions"></div>' +
-        '<div class="modal-actions">' +
-        '<button class="btn-save modal-btn-save" onclick="saveTask(this)">💾 저장</button>' +
-        '<button class="btn-save modal-btn-create" onclick="createTask()" style="display:none">➕ 추가</button>' +
-        '<button class="btn-complete modal-btn-complete" onclick="completeTask(this)">✅ 완료 처리</button>' +
-        '<button class="btn-dropzone modal-btn-dropzone" onclick="dropzoneTask(this)">📥 드랍존</button>' +
-        '<button class="btn-dropzone modal-btn-undropzone" onclick="undropzoneTask(this)" style="display:none">↩ 드랍존취소</button>' +
-        '<button class="btn-delete modal-btn-delete" onclick="deleteTask(this)">🗑 삭제</button>' +
-        '<button class="btn-uncomplete modal-btn-uncomplete" onclick="uncompleteTask(this)" style="display:none">↩ 완료취소</button>' +
-        '<button class="btn-cancel" onclick="closeModal(this.parentElement.parentElement.parentElement)">취소</button>' +
-        '</div></div>';
+        '</div>';
     return div;
 }}
 
@@ -3370,6 +3421,51 @@ function rejectTask(id) {{
     if (reason === null) return;
     if (!reason.trim()) {{ showToast('반려 사유를 적어 주세요', true); return; }}
     stageAction(id, 'reject', {{ reason: reason }}, '반려했습니다 — 진행중으로 돌아갑니다');
+}}
+
+// ── 카드 미니 버튼: 모달을 열지 않고 칸을 옮긴다 ──
+var CARD_MOVE_MSG = {{
+    'start': '진행중으로 옮겼습니다', 'unstart': '대기로 옮겼습니다',
+    'report-cancel': '보고/결정 요청을 취소했습니다 — 진행중으로 돌아갑니다',
+    'complete': '완료 처리되었습니다', 'uncomplete': '완료를 취소했습니다'
+}};
+
+function cardMove(ev, id, action) {{
+    ev.stopPropagation();
+    if (isStaticHost) {{ showToast('⚠️ API 서버 연결 필요', true); return; }}
+    if (action === 'approve') {{ approveTask(id); return; }}
+    if (action === 'complete' && !confirm('완료 처리할까요?')) return;
+    if (action === 'uncomplete' && !confirm('완료를 취소하고 되돌릴까요?')) return;
+    stageAction(id, action, {{}}, CARD_MOVE_MSG[action]);
+}}
+
+function cardReportAsk(ev, id) {{
+    ev.stopPropagation();
+    if (isStaticHost) {{ showToast('⚠️ API 서버 연결 필요', true); return; }}
+    var card = ev.target.closest('.card');
+    var open = card.querySelector('.card-report-ask');
+    if (open) {{ open.remove(); return; }}
+    var task = TASKS_DATA[id] || {{}};
+    var owners = String(task.assignee || card.getAttribute('data-assignee') || '')
+        .split(',').map(function(x) {{ return x.trim(); }});
+    var box = document.createElement('div');
+    box.className = 'card-report-ask';
+    box.onclick = function(e) {{ e.stopPropagation(); }};
+    var sel = document.createElement('select');
+    sel.add(new Option('보고/결정 대상', ''));
+    ROSTER_NAMES.forEach(function(n) {{ if (owners.indexOf(n) === -1) sel.add(new Option(n, n)); }});
+    var go = document.createElement('button');
+    go.className = 'mini-move';
+    go.textContent = '요청';
+    go.onclick = function(e) {{
+        e.stopPropagation();
+        if (!sel.value) {{ showToast('보고/결정 대상을 고르세요', true); return; }}
+        stageAction(id, 'report', {{ to: sel.value, note: '' }}, sel.value + '님께 보고/결정을 요청했습니다');
+    }};
+    box.appendChild(sel);
+    box.appendChild(go);
+    card.querySelector('.mini-moves').after(box);
+    sel.focus();
 }}
 
 function stageAction(id, action, body, okMsg) {{

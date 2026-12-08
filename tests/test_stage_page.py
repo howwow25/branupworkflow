@@ -128,3 +128,56 @@ def test_내장_JSON_이_스크립트를_끊지_않는다():
     stage_flow.reject(t["id"], bad, actor={"id": 1, "name": "정경원"})
     html = dashboard_html.render()
     assert "<script>window.__pwned" not in html
+
+
+def _card(section, title):
+    """칸 안에서 `title` 이 든 카드 한 장의 HTML."""
+    i = section.index(title)
+    start = section.rfind('<div class="card', 0, i)
+    nxt = section.find('<div class="card', i)
+    return section[start: nxt if nxt != -1 else len(section)]
+
+
+def test_요약_카드에_칸_이동_버튼(baked):
+    """카드에서 바로 다른 칸으로 옮긴다(2026-12-08 사용자 요청, 참고 UI).
+    버튼은 카드를 눌러 모달이 뜨는 것과 겹치지 않게 event 를 받는다."""
+    room = db.upsert_room("page-room", "web", "화면 시험")
+    done = db.create_task(room["id"], title="방금끝남XYZ", assignee="이향석")
+    db.update_task(done["id"], status="완료", closed_at=db.now_iso())
+    html = baked()
+
+    wait = _card(_section(html, "waiting"), "아직안함XYZ")
+    assert "cardMove(event, '" in wait and "'start')" in wait
+    assert "cardReportAsk(event, '" in wait
+    assert "'complete')" in wait
+
+    doing = _card(_section(html, "doing"), "진행중인일XYZ")
+    assert "'unstart')" in doing and "cardReportAsk(event, '" in doing
+    assert "'complete')" in doing
+    assert "'start')" not in doing
+
+    rep = _card(_section(html, "report"), "결정기다림XYZ")
+    assert "'report-cancel')" in rep
+    assert 'class="mini-move mini-approve"' in rep    # 대상 본인에게만 보인다(JS)
+    assert "'complete')" not in rep                    # 승인 없이 완료로 건너뛰지 않는다
+
+    fin = _card(_section(html, "done7"), "방금끝남XYZ")
+    assert "'uncomplete')" in fin
+
+
+def test_카드_이동_스크립트가_있다(baked):
+    html = baked()
+    for fn in ("function cardMove(", "function cardReportAsk("):
+        assert fn in html, fn
+    # 승인 미니 버튼은 대상 본인 카드에서만 보인다
+    assert ".card.is-mine .mini-approve" in html
+
+
+def test_모달_단계_버튼과_저장_줄이_제목_위에(baked):
+    """하단의 두 줄(▶ 시작 … / 💾 저장 … 취소)을 「제목」 바로 위로 올렸다."""
+    html = baked()
+    body = html[html.index("function createModalEl"):]
+    title = body.index("<label>제목</label>")
+    assert body.index('<div class="stage-actions"></div>') < title
+    assert body.index('<div class="modal-actions') < title
+    assert body.index("modal-btn-save") < title and body.index('class="btn-cancel"') < title
