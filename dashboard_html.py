@@ -1500,8 +1500,11 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {{
 .modal-actions.top button {{ padding: 7px 14px; }}
 /* 카드 아래 칸 이동 버튼 */
 /* 단계 보드: auto-fill 은 넓은 화면에 빈 칸 자리를 남겨 카드 4개가 좁게 붙는다.
-   auto-fit 은 빈 자리를 접어 네 칸이 폭을 나눠 갖는다(좁은 화면은 그대로 줄바꿈). */
-.stage-board {{ grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }}
+   auto-fit 은 빈 자리를 접어 네 칸이 폭을 나눠 갖는다(좁은 화면은 그대로 줄바꿈).
+   아주 넓은 화면에서 요약 카드가 길게 늘어나지 않도록 칸은 최대 500px.
+   칸 최대를 minmax(…, 500px) 로 주면 auto-fit 이 칸 수를 500 기준으로 세어 1728 폭에서
+   넷째 칸이 아래로 떨어진다 — 그래서 보드 전체 폭을 4×500 + 틈 3×16 + 좌우 여백 64 로 묶는다. */
+.stage-board {{ grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); max-width: 2112px; box-sizing: border-box; }}
 .card.just-moved {{ animation: justMoved 1.2s ease-out; }}
 @keyframes justMoved {{ 0% {{ box-shadow: 0 0 0 2px #58a6ff; }} 100% {{ box-shadow: 0 0 0 0 transparent; }} }}
 .mini-moves {{ display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }}

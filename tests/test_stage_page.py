@@ -175,6 +175,16 @@ def test_네_칸이_화면_폭을_채운다(baked):
     assert ".stage-board {{ grid-template-columns: repeat(auto-fit".replace("{{", "{") in html
 
 
+def test_단계_칸은_500px_보다_넓어지지_않는다(baked):
+    """아주 넓은 화면에서 요약 카드가 길게 늘어나 읽기 어려웠다 — 칸 최대 500px."""
+    html = baked()
+    rule = html.split(".stage-board {", 1)[1].split("}", 1)[0]
+    # 4칸 × 500 + 틈 3 × 16 + 좌우 여백 2 × 32 = 2112
+    assert "max-width: 2112px" in rule and "box-sizing: border-box" in rule
+    # 칸 최대를 500px 로 박으면 auto-fit 이 1728 폭에서 넷째 칸을 줄바꿈시킨다
+    assert "minmax(280px, 500px)" not in rule
+
+
 def test_카드_이동_스크립트가_있다(baked):
     html = baked()
     for fn in ("function cardMove(", "function cardReportAsk("):
