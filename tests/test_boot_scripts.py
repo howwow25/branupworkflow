@@ -25,8 +25,8 @@ REGISTER = (ROOT / "deploy" / "register-tasks.ps1").read_text(encoding="utf-8-si
 
 
 def _default(script: str, var: str) -> str:
-    """`if (-not $env:VAR) { $env:VAR = '값' }` 의 값."""
-    m = re.search(r"if \(-not \$env:%s\) \{ \$env:%s = '([^']*)' \}" % (var, var), script)
+    """`$env:VAR = '값'` 의 값 (무조건 정한다 — 셸에 남은 값을 쓰지 않는다)."""
+    m = re.search(r"^\$env:%s = '([^']*)'" % var, script, re.M)
     assert m, f"{var} 기본값을 못 찾았다"
     return m.group(1)
 
@@ -99,3 +99,18 @@ def test_로그는_저장소와_웹에_나가지_않는다():
     assert re.search(r"^logs/$", (ROOT / ".gitignore").read_text(encoding="utf-8"), re.M)
     conf = (ROOT / "apache-branup-watcher.conf").read_text(encoding="utf-8")
     assert "|logs|" in conf
+
+
+def test_창에_남은_Ver2_설정을_쓰지_않는다():
+    """같은 PowerShell 창에서 Ver2(watcher2) update.ps1 을 돌린 뒤 이것을 돌리면 창에
+    BRANUP_API_PORT=8801 등이 남아 있다. 「비어 있을 때만 정한다」였던 탓에 Ver1 이
+    8801 에 떠서 Ver2 API 를 죽이고 8800 은 비었다(2026-12-08 실제로 그랬다)."""
+    for name, src in (("update.ps1", (ROOT / "update.ps1").read_text(encoding="utf-8-sig")),
+                      ("start-services.ps1", (ROOT / "deploy" / "start-services.ps1").read_text(encoding="utf-8-sig"))):
+        assert "if (-not $env:BRANUP_API_PORT)" not in src, name
+        assert "$env:BRANUP_API_PORT = '8800'" in src, name
+        for k in ("BRANUP_ROLE", "BRANUP_WEB_DIR", "BRANUP_PEER_DIR"):
+            assert f"Env:{k}" in src, (name, k)        # 지운다
+    upd = (ROOT / "update.ps1").read_text(encoding="utf-8-sig")
+    assert "if (-not $env:BRANUP_API_BASE)" not in upd
+    assert "$env:BRANUP_API_BASE = '/branup/branup-watcher/api'" in upd

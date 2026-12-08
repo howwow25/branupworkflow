@@ -41,8 +41,12 @@ New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 
 # ── update.ps1 과 같은 값 ─────────────────────────────────────
 $env:BRANUP_DATA_DIR = Join-Path $Root 'data'
-if (-not $env:BRANUP_API_PORT) { $env:BRANUP_API_PORT = '8800' }
-if (-not $env:BRANUP_API_BASE) { $env:BRANUP_API_BASE = '/branup/branup-watcher/api' }
+# 셸에 남은 값을 쓰지 않고 **무조건** 정한다. 같은 창에서 Ver2(watcher2) 배포를
+# 먼저 돌리면 8801·Ver2 주소·BRANUP_ROLE 이 창에 남는다 — 그대로 쓰면 이 서버가
+# 8801 에 떠서 Ver2 API 를 죽이고 8800 은 빈다(2026-12-08 실제로 그랬다).
+$env:BRANUP_API_PORT = '8800'
+$env:BRANUP_API_BASE = '/branup/branup-watcher/api'
+Remove-Item Env:BRANUP_ROLE, Env:BRANUP_WEB_DIR, Env:BRANUP_PEER_DIR, Env:BRANUP_PEER_PORT, Env:BRANUP_PEER_API_BASE -ErrorAction SilentlyContinue
 $Port = [int]$env:BRANUP_API_PORT
 $apiScript = Join-Path $Root 'api_server.py'
 

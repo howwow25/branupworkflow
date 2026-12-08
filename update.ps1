@@ -25,8 +25,12 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 #   읽어 "업무가 전부 사라진 것처럼" 보인다. → 셸 세션 유무와 무관하게 항상 고정한다.
 #   (테스트 인스턴스는 <ScriptDir>\..\test\data 로 분리되어 서로 침범하지 않는다.)
 $env:BRANUP_DATA_DIR = Join-Path $ScriptDir 'data'
-if (-not $env:BRANUP_API_PORT) { $env:BRANUP_API_PORT = '8800' }
-if (-not $env:BRANUP_API_BASE) { $env:BRANUP_API_BASE = '/branup/branup-watcher/api' }
+# 셸에 남은 값을 쓰지 않고 **무조건** 정한다. 같은 창에서 Ver2(watcher2) 배포를
+# 먼저 돌리면 8801·Ver2 주소·BRANUP_ROLE 이 창에 남는다 — 그대로 쓰면 이 서버가
+# 8801 에 떠서 Ver2 API 를 죽이고 8800 은 빈다(2026-12-08 실제로 그랬다).
+$env:BRANUP_API_PORT = '8800'
+$env:BRANUP_API_BASE = '/branup/branup-watcher/api'
+Remove-Item Env:BRANUP_ROLE, Env:BRANUP_WEB_DIR, Env:BRANUP_PEER_DIR, Env:BRANUP_PEER_PORT, Env:BRANUP_PEER_API_BASE -ErrorAction SilentlyContinue
 $Port = [int]$env:BRANUP_API_PORT
 
 Write-Host '[0/5] 적용되는 설정' -ForegroundColor Cyan
