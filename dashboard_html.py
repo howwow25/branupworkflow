@@ -2355,6 +2355,17 @@ function updateCounts() {{
 // 대상 이름은 업무 앱 이름이다. 포털이 짝 표로 알려 준다(/auth/watcher-name).
 // 짝이 없으면 포털 이름으로 — 서버의 승인 검사(stage_flow.may_decide)와 같은 규칙.
 var MY_WATCHER = null;
+
+// 직원 필터에 이 카드를 보일까 — 담당자(공동·「모두」 포함) **또는** 보고/결정 대상.
+// 담당자가 아니어도 대상자 필터에 보여야 대상자가 승인·반려할 수 있다.
+// data-report-to 는 보고/결정 단계일 때만 붙으므로, 대상자가 완료·진행중으로
+// 넘기면 표시가 빠지고 대상자 필터에서도 사라진다.
+function cardMatchesPerson(card, name) {{
+    var a = (card.getAttribute('data-assignee') || '').split(/,\\s*/);
+    if (a.indexOf(name) !== -1 || a.indexOf('모두') !== -1) return true;
+    return card.getAttribute('data-report-to') === name;
+}}
+
 function markMine() {{
     var n = 0;
     document.querySelectorAll('.card[data-report-to]').forEach(function(c) {{
@@ -2469,12 +2480,7 @@ function filterAssignee(name) {{
                 card.classList.add('hidden');
             }}
         }} else {{
-            var a = card.getAttribute('data-assignee');
-            if (a.split(/,\\s*/).includes(name) || a.split(/,\\s*/).includes('모두')) {{
-                card.classList.remove('hidden');
-            }} else {{
-                card.classList.add('hidden');
-            }}
+            card.classList.toggle('hidden', !cardMatchesPerson(card, name));
         }}
     }});
 
@@ -2523,8 +2529,7 @@ function filterByProject(projectId) {{
             if (!task || task.project_id !== projectId) show = false;
         }}
         if (show && assigneeFilter && assigneeFilter !== 'ALL') {{
-            var a = card.getAttribute('data-assignee');
-            if (!(a.split(/,\\s*/).includes(assigneeFilter) || a.split(/,\\s*/).includes('모두'))) show = false;
+            if (!cardMatchesPerson(card, assigneeFilter)) show = false;
         }}
         if (show) {{
             card.classList.remove('hidden');
@@ -3559,8 +3564,7 @@ function applyFiltersToCard(card) {{
     if (show && name.indexOf('긴급') !== -1) {{
         show = card.getAttribute('data-priority') === '긴급';
     }} else if (show && name !== 'ALL') {{
-        var a = (card.getAttribute('data-assignee') || '').split(/,\s*/);
-        show = a.indexOf(name) !== -1 || a.indexOf('모두') !== -1;
+        show = cardMatchesPerson(card, name);
     }}
     card.classList.toggle('hidden', !show);
     var inp = document.getElementById('searchInput');
@@ -4383,12 +4387,7 @@ function quickRegister() {{
                     card.classList.add('hidden');
                 }}
             }} else {{
-                var a = card.getAttribute('data-assignee') || '';
-                if (a.split(/,\\s*/).includes(saved) || a.split(/,\\s*/).includes('모두')) {{
-                    card.classList.remove('hidden');
-                }} else {{
-                    card.classList.add('hidden');
-                }}
+                card.classList.toggle('hidden', !cardMatchesPerson(card, saved));
             }}
         }});
         updateCounts();

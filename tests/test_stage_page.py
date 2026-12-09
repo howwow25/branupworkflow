@@ -231,3 +231,69 @@ def test_Ver1_Ver2_오가는_버튼(baked):
     assert 'class="ver-switch" href="/branup/branup-watcher2/"' in v1 and "Ver2 →</a>" in v1
     v2 = baked(BRANUP_ROLE="secondary")
     assert 'class="ver-switch" href="/branup/branup-watcher/"' in v2 and "← Ver1</a>" in v2
+
+
+# ── 직원 필터: 담당자 OR 보고/결정 대상 ──────────────────────────
+# 담당자가 아니어도 보고/결정 대상이면 그 사람 필터에 보여야 대상자가 처리할 수 있다.
+# 대상자가 승인(완료)·반려(진행중)하면 단계가 바뀌어 data-report-to 가 빠지고
+# 대상자 필터에서 사라진다.
+
+def _matcher_js(html):
+    start = html.index("function cardMatchesPerson(")
+    depth, i = 0, html.index("{", start)
+    while True:
+        if html[i] == "{":
+            depth += 1
+        elif html[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return html[start:i + 1]
+        i += 1
+
+
+def _run_matcher(html, cases):
+    import json, shutil
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 없음")
+    js = _matcher_js(html) + """
+function fake(a) { return { getAttribute: function(k) { return a.hasOwnProperty(k) ? a[k] : null; } }; }
+var cases = %s;
+console.log(JSON.stringify(cases.map(function(c) { return cardMatchesPerson(fake(c[0]), c[1]); })));
+""" % json.dumps(cases, ensure_ascii=False)
+    r = subprocess.run([node, "-e", js], capture_output=True, timeout=30)
+    assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
+    return json.loads(r.stdout.decode("utf-8"))
+
+
+def test_직원_필터는_담당자_또는_보고결정_대상을_보인다(baked):
+    html = baked()
+    got = _run_matcher(html, [
+        [{"data-assignee": "이향석"}, "이향석"],                              # 담당자
+        [{"data-assignee": "이향석, 노수민"}, "노수민"],                       # 공동 담당
+        [{"data-assignee": "모두"}, "정경원"],                                # 모두
+        [{"data-assignee": "이향석", "data-report-to": "정경원"}, "정경원"],   # 보고/결정 대상
+        [{"data-assignee": "이향석", "data-report-to": "정경원"}, "이향석"],   # 담당자는 여전히
+        [{"data-assignee": "이향석"}, "정경원"],                              # 단계가 바뀌면 사라짐
+        [{"data-assignee": "이향석", "data-report-to": "정경원"}, "노수민"],   # 남의 것
+        [{}, "정경원"],
+    ])
+    assert got == [True, True, True, True, True, False, False, False]
+
+
+def test_직원_필터_네_곳이_같은_판단을_쓴다(baked):
+    """버튼 클릭·프로젝트 해제·새 카드 끼우기·새로고침 복원 — 한 곳만 고치면
+    상황에 따라 대상자 카드가 보였다 안 보였다 한다."""
+    html = baked()
+    assert html.count("cardMatchesPerson(card, ") >= 4
+    rest = html.replace(_matcher_js(html), "")
+    # 카드(data-assignee)를 직접 보고 담당자만 따지는 옛 판단이 남아 있으면 안 된다
+    assert "includes('모두')" not in rest
+    assert "a.indexOf('모두')" not in rest
+
+
+def test_보고결정이_끝나면_대상_표시가_빠진다(baked):
+    html = baked()
+    assert 'data-report-to="정경원"' in _section(html, "report")
+    for col in ("waiting", "doing", "done7"):
+        assert "data-report-to=" not in _section(html, col)
