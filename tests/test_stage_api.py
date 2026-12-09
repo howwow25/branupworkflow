@@ -246,3 +246,11 @@ def test_드랍존_카드와_없는_업무(base, task):
     _post(base, f"/api/tasks/{tid}/dropzone")
     assert _get_json(base, f"/api/tasks/{tid}/card")[1]["column"] == "dropzone"
     assert _get_json(base, "/api/tasks/no-such-id/card")[0] == 404
+
+
+def test_완료_취소는_진행중_칸으로(base, task):
+    tid = task["id"]
+    db.update_task(tid, status="완료", closed_at=db.now_iso())   # 대기에서 바로 완료
+    code, out = _post(base, f"/api/tasks/{tid}/uncomplete")
+    assert code == 200 and out["status"] == "진행중"
+    assert _get_json(base, f"/api/tasks/{tid}/card")[1]["column"] == "doing"

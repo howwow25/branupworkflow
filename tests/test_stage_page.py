@@ -164,7 +164,7 @@ def test_요약_카드에_칸_이동_버튼(baked):
 
     fin = _card(_section(html, "done7"), "방금끝남XYZ")
     assert "'reopen-report')" in fin and "cardReportAsk(event, '" in fin
-    assert "'uncomplete')" not in fin
+    assert "'uncomplete')" in fin and "← 진행중" in fin     # 완료 → 진행중 (2026-12-09)
 
 
 def test_네_칸이_화면_폭을_채운다(baked):
@@ -297,3 +297,55 @@ def test_보고결정이_끝나면_대상_표시가_빠진다(baked):
     assert 'data-report-to="정경원"' in _section(html, "report")
     for col in ("waiting", "doing", "done7"):
         assert "data-report-to=" not in _section(html, col)
+
+
+# ── 상세창에서 고친 내용은 단계를 바꾸기 전에 저장한다 ─────────────
+# 대상자가 담당자·내용을 고치고 「승인」을 누르면 고친 것이 버려졌다(2026-12-09).
+
+def _js_func(html, name):
+    start = html.index("function " + name + "(")
+    depth, i = 0, html.index("{", start)
+    while True:
+        if html[i] == "{":
+            depth += 1
+        elif html[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return html[start:i + 1]
+        i += 1
+
+
+def test_고친_내용이_있는지_가린다(baked):
+    import json, shutil
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 없음")
+    html = baked()
+    orig = {"title": "보고서", "assignee": "이향석, 노수민", "start_at": None,
+            "due_at": "2026-12-20", "summary": "요약", "feedback": None,
+            "priority": "보통", "project_id": None}
+    same = {"title": "보고서", "assignee": "이향석,노수민", "start_at": None,
+            "due_at": "2026-12-20", "summary": "요약", "feedback": "",
+            "priority": "보통", "project_id": None}
+    cases = [
+        [same, orig],
+        [dict(same, assignee="정경원"), orig],          # 담당자 변경
+        [dict(same, summary="요약\n추가한 내용"), orig],  # 내용 추가
+        [dict(same, feedback="의견"), orig],
+        [dict(same, due_at="2026-12-21"), orig],
+        [dict(same, due_at="2026-12-20"), dict(orig, due_at="2026-12-20T09:00:00")],
+    ]
+    js = _js_func(html, "taskEditsDirty") + """
+console.log(JSON.stringify(%s.map(function(c) { return taskEditsDirty(c[0], c[1]); })));
+""" % json.dumps(cases, ensure_ascii=False)
+    r = subprocess.run([node, "-e", js], capture_output=True, timeout=30)
+    assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
+    assert json.loads(r.stdout.decode("utf-8")) == [False, True, True, True, True, False]
+
+
+def test_단계를_바꾸기_전에_저장한다(baked):
+    html = baked()
+    # 승인·반려·시작·보고 요청·요청 취소는 모두 stageAction 을 지난다
+    assert "saveOpenEdits(id)" in _js_func(html, "stageAction")
+    assert "saveOpenEdits(" in _js_func(html, "uncompleteTask")
+    assert "saveOpenEdits(" in _js_func(html, "patchTaskDropzone")

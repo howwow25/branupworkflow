@@ -40,6 +40,7 @@ REQUESTED = "보고 요청"
 APPROVED = "보고 승인"
 REJECTED = "보고 반려"
 CANCELLED = "보고 취소"
+REOPENED = "완료 취소"
 
 
 class StageError(ValueError):
@@ -133,6 +134,22 @@ def reopen_report(task_id: str, to: str, note: str = "", *, actor=None) -> Dict:
     return request_report(task_id, to, note, actor=actor)
 
 
+def reopen(task_id: str, *, actor=None) -> Dict:
+    """완료 → 진행중 (완료 취소).
+
+    대기에서 바로 완료한 업무는 단계가 비어 있어, 완료만 풀면 대기 칸으로
+    떨어졌다. 완료 취소는 언제나 진행중 칸으로 돌아온다. 시작일이 없으면 지금.
+    """
+    t = _load(task_id)
+    if t.get("status") != "완료":
+        raise StageError("완료된 업무만 진행중으로 되돌릴 수 있습니다")
+    db.update_task(task_id, status="진행중", closed_at=None, actor=actor)
+    out = _set(task_id, started_at=t.get("started_at") or db.now_iso(),
+               **_clear_report())
+    db.add_event(task_id, REOPENED, {}, by=actor)
+    return out
+
+
 def approve(task_id: str, note: str = "", *, actor=None) -> Dict:
     """승인 = 완료. 단계는 진행중으로 둔다 — 완료 취소 때 이미 결정된 일이
     다시 대상 앞에 쌓이지 않게."""
@@ -168,7 +185,8 @@ def before_complete(task_id: str, *, actor=None) -> None:
         db.add_event(task_id, CANCELLED, {"why": "완료 처리"}, by=actor)
 
 
-_LOG_KINDS = (STARTED, UNSTARTED, REQUESTED, APPROVED, REJECTED, CANCELLED)
+_LOG_KINDS = (STARTED, UNSTARTED, REQUESTED, APPROVED, REJECTED, CANCELLED,
+              REOPENED)
 _LOG_KEEP = 8
 
 

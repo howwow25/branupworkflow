@@ -144,8 +144,10 @@ def mini_moves(t):
     st = _stage.stage_of(t)
     # 옮길 수 있는 칸(2026-12-08 사용자 확정):
     #   대기 → 진행중 / 진행중 → 대기·보고결정·완료 / 보고결정 → 진행중·완료 / 완료 → 보고결정
+    #   완료 → 진행중 은 2026-12-09 추가.
     if st == _stage.DONE:
-        btns = [_mini(tid, "reopen-report", "← 보고/결정", fn="cardReportAsk")]
+        btns = [_mini(tid, "uncomplete", "← 진행중"),
+                _mini(tid, "reopen-report", "← 보고/결정", fn="cardReportAsk")]
     elif st == _stage.WAITING:
         btns = [_mini(tid, "start", "진행중 →")]
     elif st == _stage.DOING:
@@ -3578,7 +3580,7 @@ function applyFiltersToCard(card) {{
 var CARD_MOVE_MSG = {{
     'start': '진행중으로 옮겼습니다', 'unstart': '대기로 옮겼습니다',
     'report-cancel': '보고/결정 요청을 취소했습니다 — 진행중으로 돌아갑니다',
-    'complete': '완료 처리되었습니다', 'uncomplete': '완료를 취소했습니다'
+    'complete': '완료 처리되었습니다', 'uncomplete': '완료를 취소했습니다 — 진행중으로 돌아갑니다'
 }};
 
 function cardMove(ev, id, action) {{
@@ -3586,7 +3588,7 @@ function cardMove(ev, id, action) {{
     if (isStaticHost) {{ showToast('⚠️ API 서버 연결 필요', true); return; }}
     if (action === 'approve') {{ approveTask(id); return; }}
     if (action === 'complete' && !confirm('완료 처리할까요?')) return;
-    if (action === 'uncomplete' && !confirm('완료를 취소하고 되돌릴까요?')) return;
+    if (action === 'uncomplete' && !confirm('완료를 취소하고 진행중으로 되돌릴까요?')) return;
     stageAction(id, action, {{}}, CARD_MOVE_MSG[action]);
 }}
 
@@ -3624,14 +3626,60 @@ function cardReportAsk(ev, id, action) {{
     sel.focus();
 }}
 
-function stageAction(id, action, body, okMsg) {{
-    fetch(API + '/tasks/' + id + '/' + action, {{
-        method: 'POST', credentials: 'same-origin',
+// 상세창에서 고친 것이 있나 — 저장 전 값(_origTask)과 견준다.
+// 놓치면 고친 내용이 버려지고, 잘못 「고쳤다」 하면 같은 값을 한 번 더 저장할 뿐이다.
+// 그래서 애매하면 「고쳤다」 쪽으로 기운다. 담당자는 쉼표 띄어쓰기, 날짜는 시각을 무시한다.
+function taskEditsDirty(data, orig) {{
+    function norm(k, v) {{
+        v = String(v == null ? '' : v).trim();
+        if (k === 'assignee') return v.split(',').map(function(x) {{ return x.trim(); }}).filter(Boolean).join(',');
+        if (k === 'start_at' || k === 'due_at') return v.slice(0, 10);
+        return v;
+    }}
+    for (var k in data) {{
+        if (!Object.prototype.hasOwnProperty.call(data, k)) continue;
+        if (norm(k, data[k]) !== norm(k, orig[k])) return true;
+    }}
+    return false;
+}}
+
+// 이 업무의 상세창이 열려 있고 고친 것이 있으면 먼저 저장한다(이 업무만).
+// 대상자가 담당자·내용을 고치고 「승인」을 누르면 고친 것이 버려졌다(2026-12-09).
+// 저장에 실패하면 단계는 바꾸지 않는다 — 고친 것이 사라진 채 넘어가면 안 된다.
+function saveOpenEdits(id) {{
+    var m = (typeof modalStack !== 'undefined' ? modalStack : []).filter(function(x) {{
+        return x.taskId === id && x.el && x.el.querySelector('.edit-title');
+    }}).pop();
+    if (!m) return Promise.resolve(true);
+    var data = collectTaskEdits(m.el);
+    if (!data) return Promise.resolve(false);           // 제목이 비었다 — 토스트는 이미 떴다
+    if (!taskEditsDirty(data, m.el._origTask || {{}})) return Promise.resolve(true);
+    data.scope = 'this';
+    return fetch(API + '/tasks/' + id, {{
+        method: 'PATCH', credentials: 'same-origin',
         headers: {{ 'Content-Type': 'application/json' }},
-        body: JSON.stringify(body || {{}})
+        body: JSON.stringify(data)
     }})
     .then(function(r) {{ return r.json(); }})
     .then(function(task) {{
+        if (task.error) {{ showToast('고친 내용 저장 실패: ' + task.error, true); return false; }}
+        m.el._origTask = Object.assign({{}}, m.el._origTask || {{}}, task);
+        return true;
+    }});
+}}
+
+function stageAction(id, action, body, okMsg) {{
+    saveOpenEdits(id)
+    .then(function(ok) {{
+        if (!ok) return null;
+        return fetch(API + '/tasks/' + id + '/' + action, {{
+            method: 'POST', credentials: 'same-origin',
+            headers: {{ 'Content-Type': 'application/json' }},
+            body: JSON.stringify(body || {{}})
+        }}).then(function(r) {{ return r.json(); }});
+    }})
+    .then(function(task) {{
+        if (!task) return;
         if (task.error) {{ showToast(task.error, true); return; }}
         refreshCard(id, okMsg || '바꿨습니다');
     }})
@@ -3689,9 +3737,14 @@ function undropzoneTask(btnEl) {{
 }}
 
 function patchTaskDropzone(taskId, action, okMsg) {{
-    fetch(API + '/tasks/' + taskId + '/' + action, {{ method: 'POST' }})
-    .then(function(r) {{ return r.json(); }})
+    saveOpenEdits(taskId)
+    .then(function(ok) {{
+        if (!ok) return null;
+        return fetch(API + '/tasks/' + taskId + '/' + action, {{ method: 'POST' }})
+            .then(function(r) {{ return r.json(); }});
+    }})
     .then(function(task) {{
+        if (!task) return;
         if (task.error) {{ showToast('오류: ' + task.error, true); return; }}
         refreshCard(taskId, okMsg, {{ closeModal: true }});
     }})
@@ -3703,9 +3756,14 @@ function uncompleteTask(btnEl) {{
     var m = modalStack.find(function(x) {{ return x.el === modalEl; }});
     if (!m || !m.taskId) return;
     if (!confirm('완료를 취소하고 진행중으로 되돌리시겠습니까?')) return;
-    fetch(API + '/tasks/' + m.taskId + '/uncomplete', {{ method: 'POST' }})
-    .then(function(r) {{ return r.json(); }})
+    saveOpenEdits(m.taskId)
+    .then(function(ok) {{
+        if (!ok) return null;
+        return fetch(API + '/tasks/' + m.taskId + '/uncomplete', {{ method: 'POST' }})
+            .then(function(r) {{ return r.json(); }});
+    }})
     .then(function(task) {{
+        if (!task) return;
         if (task.error) {{ showToast('완료취소 실패', true); return; }}
         refreshCard(m.taskId, '완료가 취소되었습니다!', {{ closeModal: true }});
     }}).catch(function() {{ showToast('⚠️ API 서버 연결 필요', true); }});

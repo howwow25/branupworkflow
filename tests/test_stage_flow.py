@@ -237,3 +237,30 @@ def test_되돌릴_때도_대상_규칙():
     with pytest.raises(stage_flow.StageError):
         stage_flow.reopen_report(tid, "")
     assert db.get_task_by_id(tid)["status"] == "완료"   # 실패하면 완료 그대로
+
+
+# ── 완료 → 진행중 (완료 취소) ───────────────────────────────
+# 대기에서 바로 완료한 업무는 단계가 비어 있어, 완료만 풀면 대기 칸으로 떨어졌다.
+# 완료 취소는 언제나 진행중 칸으로 돌아온다.
+
+def test_완료를_진행중으로_되돌린다():
+    tid = _done_task("승인된 업무")
+    out = stage_flow.reopen(tid, actor={"id": 7, "name": "이향석"})
+    assert out["status"] == "진행중" and out["closed_at"] is None
+    assert stage.stage_of(out) == stage.DOING
+    assert out["report_to"] is None
+    assert stage_flow.history([tid])[tid][0]["type"] == "완료 취소"
+
+
+def test_대기에서_바로_완료한_것도_진행중으로():
+    room = db.upsert_room("reopen-room", "web", "되돌리기")
+    t = db.create_task(room["id"], title="바로 끝낸 업무", assignee="이향석")
+    db.update_task(t["id"], status="완료", closed_at=db.now_iso())
+    out = stage_flow.reopen(t["id"])
+    assert stage.stage_of(out) == stage.DOING
+    assert out["started_at"]          # 시작일이 없으면 지금으로 채운다
+
+
+def test_완료가_아니면_완료_취소할_수_없다(task):
+    with pytest.raises(StageError):
+        stage_flow.reopen(task["id"])

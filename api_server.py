@@ -1158,9 +1158,8 @@ class APIHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "완료된 업무만 취소할 수 있습니다"}, 400)
             return
 
-        update_task(task_id, status="진행중", closed_at=None,
-                    actor=self._actor())
-        task = get_task_by_id(task_id)
+        # 진행중 칸으로 돌린다 — 상태만 풀면 대기에서 바로 완료한 업무가 대기로 떨어진다
+        task = stage_flow.reopen(task_id, actor=self._actor())
         self._refresh_dashboard()
         self._send_json(task)
 
