@@ -7,6 +7,8 @@ import os
 import subprocess
 import sys
 import threading
+import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -126,9 +128,19 @@ def test_watcher2_는_텔레그램_길을_막는다(monkeypatch, base):
     with pytest.raises(urllib.error.HTTPError) as e:
         urllib.request.urlopen(req)
     assert e.value.code == 403
-    with pytest.raises(urllib.error.HTTPError) as e:
-        urllib.request.urlopen(base + "/api/weekly-report?assignee=x")
-    assert e.value.code == 403
+
+
+def test_watcher2_도_주간리포트를_만든다(monkeypatch, base):
+    """2026-12-10 — Ver2 로 옮기면서 주간리포트도 Ver2 에서 만든다. 텔레그램으로
+    보내지 않고 내려받는 파일이라(api_server 의 전송은 꺼져 있다) 두 서비스가
+    같은 방에 두 번 보낼 일이 없다."""
+    monkeypatch.setenv("BRANUP_ROLE", "secondary")
+    body = _get(base + "/api/weekly-report?assignee=" + urllib.parse.quote("강경철"))
+    assert body["ok"] is True
+    assert body["filename"].endswith(".md")
+    with urllib.request.urlopen(
+            base + "/api/reports/" + urllib.parse.quote(body["filename"])) as r:
+        assert r.status == 200
 
 
 def test_api_가_내주는_화면도_화면_폴더에서(monkeypatch, base, tmp_path):

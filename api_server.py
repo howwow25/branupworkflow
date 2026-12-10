@@ -27,7 +27,7 @@
   잘못된 요청(대상이 담당자·퇴사자 등)은 400.
 
 두 번째 인스턴스(BRANUP_ROLE=secondary, role.py):
-  반복 회차를 만들지 않고, /api/agent · 주간리포트는 403. 고칠 때마다
+  반복 회차를 만들지 않고, /api/agent 는 403(주간리포트는 만든다). 고칠 때마다
   기존 화면도 다시 굽고, 60초마다 DB 가 바뀌었는지 보고 자기 화면을 굽는다.
 
 반복 업무(docs/adr/0001):
@@ -844,10 +844,9 @@ class APIHandler(BaseHTTPRequestHandler):
 
     def _handle_weekly_report(self):
         """GET /api/weekly-report?assignee=강경철&week_start=2026-06-15&week_end=2026-06-21 → Hermes에 분석 요청 (비동기)"""
-        if role.is_secondary():
-            # watcher2 는 텔레그램을 쓰지 않는다 — 두 서비스가 같은 방에 보내면 두 번 간다.
-            self._send_json({"error": "기존 대시보드에서 하세요"}, 403)
-            return
+        # watcher2 도 만든다 (2026-12-10, Ver2 로 옮기면서). 예전에는 「텔레그램을
+        # 두 번 보낸다」 며 403 이었지만 텔레그램 전송은 아래에서 꺼져 있다 —
+        # 리포트는 내려받는 파일이고, 두 서비스가 같은 data/reports 를 쓴다.
         from urllib.parse import parse_qs
 
         API_BASE = os.environ.get("BRANUP_API_BASE", "")

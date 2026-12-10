@@ -3,6 +3,7 @@
 진행 중인 일이 마감 칸에 묻히던 것을 고치는 화면이다. 오래 끈 진행중 업무가
 장기지연 섹션으로 **사라지면 안 된다.**
 """
+import inspect
 import os
 import subprocess
 import sys
@@ -84,11 +85,25 @@ def test_업무가_제_단계_칸에_그려진다(baked):
         assert gone not in html
 
 
-def test_watcher2_는_텔레그램_버튼을_감춘다(baked):
+def test_watcher2_는_에이전트만_감추고_주간리포트는_둔다(baked):
+    """에이전트는 텔레그램을 쓰므로 Ver1 만 한다. 주간리포트는 내려받는 파일이라
+    Ver2 에서도 만든다 (2026-12-10)."""
     assert 'id="weeklyReportBtn"' in baked()
     html = baked(BRANUP_ROLE="secondary")
-    assert 'id="weeklyReportBtn"' not in html
+    assert 'id="weeklyReportBtn"' in html
+    assert "주간리포트는 기존 대시보드에서" not in html
     assert 'class="agent-fab' not in html
+
+
+def test_주_선택_창은_업무_칸을_전부_숨긴다():
+    """업무 창을 빌려 쓰므로 칸을 골라 숨기면 새 칸(반복·연관업무)과 단계 버튼이
+    새어 나온다 — 실제로 Ver2 에서 「취소」 가 둘 떴다 (2026-12-10)."""
+    import dashboard_html
+    src = inspect.getsource(dashboard_html)
+    fn = src[src.index("function requestWeeklyReport()"):src.index("function doRequestWeeklyReport(")]
+    assert "Array.from(body.children).forEach" in fn
+    assert "Array.from(actions.children).forEach" in fn
+    assert ".edit-title').parentElement.style.display" not in fn
 
 
 def test_단계_버튼의_따옴표가_살아_있다(baked):

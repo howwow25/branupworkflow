@@ -1046,15 +1046,14 @@ def render():
         ver_switch_html = ('<a class="ver-switch" href="/branup/branup-watcher2/" '
                            'title="새 대시보드(대기·진행중·보고/결정·완료)">Ver2 →</a>')
 
-    # watcher2 는 텔레그램을 쓰지 않는다(role.py) — 주간리포트 보내기와 에이전트를 감춘다.
+    # 주간리포트는 두 화면 다 만든다 — 내려받는 파일이다 (2026-12-10, Ver2 로 옮기면서).
+    weekly_btn_html = ('<button class="weekly-report-btn" id="weeklyReportBtn" '
+                       'onclick="requestWeeklyReport()" title="선택 직원의 주간리포트 생성">'
+                       '📊 주간리포트</button>')
+    # 에이전트는 텔레그램을 쓴다(role.py) — 두 서비스가 같은 방에 보내지 않게 Ver1 만.
     if _role.is_secondary():
-        weekly_btn_html = ('<span class="secondary-note" title="주간리포트·에이전트는 '
-                           '기존 대시보드에서 하세요">주간리포트는 기존 대시보드에서</span>')
         agent_fab_html = ""
     else:
-        weekly_btn_html = ('<button class="weekly-report-btn" id="weeklyReportBtn" '
-                           'onclick="requestWeeklyReport()" title="선택 직원의 주간리포트 생성">'
-                           '📊 주간리포트</button>')
         agent_fab_html = ('<button class="agent-fab" id="agentFab" onclick="toggleAgent()" '
                           'title="에이전트 보드">🤖</button>')
 
@@ -2672,16 +2671,14 @@ function requestWeeklyReport() {{
     modal.querySelector('.modal-status').textContent = assignee === 'All' ? '📊 브랜업 전체 주간리포트' : assignee + '님 리포트';
 
     var body = modal.querySelector('.modal-body');
-    // 불필요 필드 숨김
-    body.querySelector('.edit-title').parentElement.style.display = 'none';
-    body.querySelector('.edit-assignee').parentElement.style.display = 'none';
-    body.querySelector('.edit-start').parentElement.style.display = 'none';
-    body.querySelector('.edit-due').parentElement.style.display = 'none';
-    body.querySelector('.edit-summary').parentElement.style.display = 'none';
-    body.querySelector('.edit-priority').parentElement.style.display = 'none';
-    body.querySelector('.edit-project').parentElement.style.display = 'none';
-    body.querySelector('.content-field').style.display = 'none';
-    body.querySelector('.file-section').style.display = 'none';
+    // 업무 칸은 **전부** 숨긴다. 하나씩 골라 숨기면 업무 창에 칸이 늘 때마다
+    // 여기 새어 나온다 — 반복·연관업무 칸이 그렇게 주 선택 창에 떴다 (2026-12-10).
+    Array.from(body.children).forEach(function(c) {{ c.style.display = 'none'; }});
+    // 누구의 리포트인지는 남긴다 (위의 `.modal-status` 가 본문 안이라 같이 숨었다).
+    var who = document.createElement('div');
+    who.textContent = assignee === 'All' ? '📊 브랜업 전체 주간리포트' : assignee + '님 리포트';
+    who.style.cssText = 'font-size:13px;color:#8b949e;padding:2px 0 4px';
+    body.appendChild(who);
 
     // 주 버튼 컨테이너
     var container = document.createElement('div');
@@ -2727,10 +2724,9 @@ function requestWeeklyReport() {{
     var actions = modal.querySelector('.modal-actions');
     body.appendChild(actions);   // 업무 모달은 버튼이 위에 있다 — 이 창은 목록 아래로
     actions.classList.remove('top');
-    actions.querySelector('.btn-save').style.display = 'none';
-    actions.querySelector('.btn-complete').style.display = 'none';
-    actions.querySelectorAll('.btn-dropzone').forEach(function(b) {{ b.style.display = 'none'; }});
-    actions.querySelector('.btn-delete').style.display = 'none';
+    actions.style.display = '';
+    // 업무 버튼도 전부 숨긴다 — 단계 버튼·업무 창의 취소까지 남아 「취소」 가 둘 떴다.
+    Array.from(actions.children).forEach(function(b) {{ b.style.display = 'none'; }});
     // 취소 버튼 추가
     var cancelBtn = document.createElement('button');
     cancelBtn.textContent = '취소';
