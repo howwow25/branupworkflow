@@ -1200,6 +1200,45 @@ def add_event(task_id: str, event_type: str, payload: Optional[Dict] = None,
         conn.commit()
 
 
+def task_creator_uid(task_id: str) -> Optional[int]:
+    """이 업무를 **등록(지시)한 사람**의 대문 직원 번호. 모르면 `None`.
+
+    칸을 따로 두지 않고 기록에서 읽는다 — `add_event` 와 같은 판단이다
+    (칸을 더하면 공유 DB 에 ALTER 를 돌려야 한다, docs/adr/0003).
+
+    1. 그 업무의 「등록」 줄에 사람(`by_uid`)이 있으면 그 사람.
+    2. 반복 회차는 「등록」 이 `auto` 라 사람이 없다. 같은 시리즈의 「반복 등록」
+       줄(반복을 만든 사람, `_handle_create`)을 따른다.
+    """
+    conn = get_conn()
+    for (raw,) in conn.execute(
+            "SELECT payload FROM task_events WHERE task_id=? AND event_type='등록' "
+            "ORDER BY created_at", (task_id,)):
+        uid = _uid(raw)
+        if uid is not None:
+            return uid
+    row = conn.execute("SELECT series_id FROM tasks WHERE id=?", (task_id,)).fetchone()
+    if not row or not row[0]:
+        return None
+    for (raw,) in conn.execute(
+            "SELECT e.payload FROM task_events e JOIN tasks t ON t.id = e.task_id "
+            "WHERE t.series_id=? AND e.event_type='반복 등록' ORDER BY e.created_at",
+            (row[0],)):
+        uid = _uid(raw)
+        if uid is not None:
+            return uid
+    return None
+
+
+def _uid(raw: Optional[str]) -> Optional[int]:
+    try:
+        body = json.loads(raw or "{}")
+    except ValueError:
+        return None
+    uid = body.get("by_uid") if isinstance(body, dict) else None
+    return uid if isinstance(uid, int) else None
+
+
 def events_since(since: Optional[str] = None, limit: int = 200) -> List[Dict]:
     """`since` 보다 **뒤에** 쌓인 기록. 오래된 것부터.
 
