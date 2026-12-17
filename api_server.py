@@ -64,10 +64,11 @@ from db import (get_conn, get_task_by_id, update_task, now_iso,
                 create_series, get_series, get_series_tasks, stop_series,
                 apply_series_following, backfill_series, today_kst,
                 set_series_auto_rename, delete_task_following,
-                delete_task, events_since, add_event)
+                delete_task, events_since, add_event, task_creator_uid)
 from recurrence import FREQS, WINDOW, first_open_seq, nth_due, relabel
-from roster import ROSTER, MANAGERS, RESIGNED
+from roster import ROSTER, RESIGNED
 import access
+import permit
 import portal_login
 import role
 import stage_flow
@@ -248,11 +249,17 @@ class APIHandler(BaseHTTPRequestHandler):
         refresh_pages()
 
     def _parse_body(self):
+        """몸통은 **한 번만** 읽힌다(소켓). 권한 판단(`_authorize`)과 처리기가 같은
+        몸통을 보도록 읽은 것을 들고 있는다."""
+        if hasattr(self, "_body_cache"):
+            return self._body_cache
         length = int(self.headers.get("Content-Length", 0))
         if length == 0:
-            return {}
+            self._body_cache = {}
+            return self._body_cache
         raw = self.rfile.read(length)
-        return json.loads(raw.decode("utf-8"))
+        self._body_cache = json.loads(raw.decode("utf-8"))
+        return self._body_cache
 
     def _extract_task_id(self):
         parsed = urlparse(self.path)
@@ -315,20 +322,120 @@ class APIHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        if self._gate("GET"):
+        if self._gate("GET") and self._authorize("GET"):
             self._route_GET()
 
     def do_POST(self):
-        if self._gate("POST"):
+        if self._gate("POST") and self._authorize("POST"):
             self._route_POST()
 
     def do_PATCH(self):
-        if self._gate("PATCH"):
+        if self._gate("PATCH") and self._authorize("PATCH"):
             self._route_PATCH()
 
     def do_DELETE(self):
-        if self._gate("DELETE"):
+        if self._gate("DELETE") and self._authorize("DELETE"):
             self._route_DELETE()
+
+    # ── 누가 고치나 (2026-12-17, permit.py) ─────────────────────
+    #
+    # 문을 지난 뒤, 길을 고르기 **전에** 한곳에서 거른다. 처리기마다 흩어 두면 하나를
+    # 빠뜨려도 아무도 모른다. 그래서 **표에 없는 쓰기 길은 관리자만** 이다 — 새 길을
+    # 더하고 여기 적는 것을 잊으면 열리는 것이 아니라 닫힌다.
+    #
+    # 대상이 없으면(지워졌거나 잘못된 번호) 막지 않고 넘긴다 — 처리기가 404 를 준다.
+
+    _MSG_TASK = "담당자나 관리자만 고칠 수 있습니다"
+    _MSG_PROJECT = "프로젝트 담당자나 관리자만 고칠 수 있습니다"
+    _MSG_ADMIN = "관리자만 할 수 있습니다"
+    #: 「모두」 업무에서 누구나(짝이 있으면) 할 수 있는 것 — 진행·보고·완료·연기.
+    _PROGRESS = frozenset({"start", "unstart", "report", "report-cancel", "complete",
+                           "uncomplete", "dropzone", "undropzone"})
+    #: 고치기 권한이 필요한 업무 아래 길.
+    _EDIT = frozenset({"reopen-report", "related", "files", "series"})
+
+    def _authorize(self, method: str) -> bool:
+        who = self.who
+        parsed = urlparse(self.path)
+        parts = [unquote(p) for p in parsed.path.strip("/").split("/")]
+        if who is None:
+            # 열쇠로 들어온 대문 서버 — 문이 두 GET 길에만 열어 줬다.
+            return method == "GET"
+        if method == "GET":
+            if parts == ["api", "weekly-report"]:
+                assignee = (parse_qs(parsed.query).get("assignee", [""])[0] or "")
+                return self._allow(permit.can_read_weekly(who, assignee), self._MSG_TASK)
+            return True
+        if who.admin:
+            return True
+
+        n = len(parts)
+        if n < 2 or parts[0] != "api":
+            return self._allow(False, self._MSG_ADMIN)
+        head = parts[1]
+
+        # 만들기는 누구나 — 남에게 지시하는 것도 된다.
+        if method == "POST" and n == 2 and head in ("tasks", "projects"):
+            return True
+        if method == "POST" and n == 4 and head == "projects" and parts[3] == "tasks":
+            return True
+        if head == "agent":
+            return self._allow(permit.can_use_agent(who), self._MSG_ADMIN)
+        if head == "rooms":
+            return self._allow(permit.can_manage_rooms(who), self._MSG_ADMIN)
+
+        if head == "projects" and n >= 3 and (
+                (method in ("PATCH", "DELETE") and n == 3)
+                or (method == "POST" and n == 4
+                    and parts[3] in ("files", "dropzone", "undropzone"))):
+            proj = get_project_by_id(parts[2])
+            return proj is None or self._allow(permit.can_edit_project(who, proj),
+                                               self._MSG_PROJECT)
+
+        if head == "files" and method == "DELETE" and n == 3:
+            rec = get_file_by_id(parts[2])
+            if rec is None:
+                return True
+            if rec.get("task_id"):
+                task = get_task_by_id(rec["task_id"])
+                return task is None or self._allow(self._may_edit(who, task), self._MSG_TASK)
+            proj = get_project_by_id(rec.get("project_id") or "")
+            return proj is None or self._allow(permit.can_edit_project(who, proj),
+                                               self._MSG_PROJECT)
+
+        if head == "tasks" and n >= 3:
+            task = get_task_by_id(parts[2])
+            if task is None:
+                return True
+            action = parts[3] if n > 3 else None
+            if method == "PATCH" and action is None:
+                if self._may_edit(who, task):
+                    return True
+                body = self._parse_body()
+                changed = {k: v for k, v in body.items()
+                           if k != "scope" and str(task.get(k) or "") != str(v or "")}
+                return self._allow(permit.can_claim(who, task, changed), self._MSG_TASK)
+            if method == "DELETE" and (action is None or action == "related"):
+                return self._allow(self._may_edit(who, task), self._MSG_TASK)
+            if method == "POST" and action in ("approve", "reject"):
+                return True        # 대상 본인만 — 처리기가 may_decide 로 본다
+            if method == "POST" and action in self._PROGRESS:
+                return self._allow(
+                    permit.can_progress_task(who, task, task_creator_uid(task["id"])),
+                    self._MSG_TASK)
+            if method == "POST" and action in self._EDIT:
+                return self._allow(self._may_edit(who, task), self._MSG_TASK)
+
+        return self._allow(False, self._MSG_ADMIN)
+
+    @staticmethod
+    def _may_edit(who, task) -> bool:
+        return permit.can_edit_task(who, task, task_creator_uid(task["id"]))
+
+    def _allow(self, ok: bool, msg: str) -> bool:
+        if not ok:
+            self._send_json({"error": msg}, 403)
+        return ok
 
     def do_OPTIONS(self):
         self.send_response(204)
@@ -1532,16 +1639,8 @@ class APIHandler(BaseHTTPRequestHandler):
             return
 
         body = self._parse_body()
-        # 권한 체크: 상태/일정 필드는 이상원, 이향석만 수정 가능
-        restricted = {"status", "start_date", "expected_end_date"}
-        editor = body.get("_editor", "")
-        if any(k in restricted for k in body):
-            if editor and editor not in MANAGERS:
-                self._send_json({
-                    "error": f"상태와 일정은 {' 또는 '.join(MANAGERS)}만 수정할 수 있습니다",
-                    "restricted_fields": list(restricted)
-                }, 403)
-                return
+        # 누가 고치나는 `_authorize` 가 이미 봤다 — 그 프로젝트 담당자와 관리자만
+        # (2026-12-17). 전에는 몸통의 `_editor` 이름을 믿었고 비면 통과했다.
 
         update_project(project_id, **{k: v for k, v in body.items()
                        if k in {"title", "description", "status", "start_date", "expected_end_date", "assignees"}})
