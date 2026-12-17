@@ -11,6 +11,8 @@ import pytest
 
 import access
 
+pytestmark = pytest.mark.real_gate
+
 ANSWERS = {
     "staff": (200, {"id": 3, "name": "최유미", "role": "BRANUP", "watcher_name": "최유미"}),
     "boss": (200, {"id": 1, "name": "관리자", "role": "ADMIN", "watcher_name": None}),

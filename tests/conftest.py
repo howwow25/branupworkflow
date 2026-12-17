@@ -24,3 +24,32 @@ os.environ["BRANUP_SKIP_BACKFILL"] = "1"
 for _k in ("BRANUP_ROLE", "BRANUP_WEB_DIR", "BRANUP_PEER_DIR",
            "BRANUP_PEER_PORT", "BRANUP_PEER_API_BASE"):
     os.environ.pop(_k, None)
+
+
+# ── 문(access.check) ──────────────────────────────────────────
+#
+# 2026-12-17 부터 모든 요청이 대문에 「들여보내도 되나」를 묻는다(access.py).
+# 문을 시험하는 파일(`real_gate` 표시)이 아니면 **문을 열어 둔다** — 그 시험들은
+# 문이 생기기 전부터 있던 것이고, 묻는 것은 저마다의 동작이다.
+#
+# 열린 문은 그 요청의 쿠키를 그 파일의 가짜 대문(`/api/auth/me`)에 물어 같은 사람을
+# **관리자로** 들여보낸다. 쿠키가 없거나 가짜 대문이 없으면 이름 없는 관리자다 —
+# `_actor()` 가 None 이 되어 「바꾼 사람 모름」을 보는 시험이 그대로 돈다.
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _open_gate(request, monkeypatch):
+    if request.node.get_closest_marker("real_gate"):
+        return
+    import access
+    import portal_login
+
+    def _check(cookie_header):
+        who = portal_login.actor(cookie_header) if cookie_header else None
+        if who:
+            return access.Principal(uid=who["id"], name=who["name"], role="ADMIN",
+                                    watcher_name=None)
+        return access.Principal(uid=0, name="", role="ADMIN", watcher_name=None)
+
+    monkeypatch.setattr(access, "check", _check)

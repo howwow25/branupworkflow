@@ -67,6 +67,7 @@ from db import (get_conn, get_task_by_id, update_task, now_iso,
                 delete_task, events_since, add_event)
 from recurrence import FREQS, WINDOW, first_open_seq, nth_due, relabel
 from roster import ROSTER, MANAGERS, RESIGNED
+import access
 import portal_login
 import role
 import stage_flow
@@ -76,6 +77,11 @@ PORT = int(os.environ.get("BRANUP_API_PORT", "8800"))
 
 #: 브라우저에서 바로 열어도 되는 첨부. **그림만** — SVG 는 스크립트를 품을 수
 #: 있어서 뺀다.
+#: 사람이 여는 화면의 공개 주소. 로그인하고 돌아올 자리다. API 주소에서 센다 —
+#: `BRANUP_API_BASE` 는 env-defaults.ps1 이 인스턴스마다 정한다.
+PUBLIC_BASE = (os.environ.get("BRANUP_API_BASE", "/branup/branup-watcher2/api")
+               .rstrip("/").rsplit("/api", 1)[0] + "/")
+
 INLINE_MIMES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
 
 # 굽기 프로세스 겹침 방지 (_refresh_dashboard)
@@ -225,9 +231,13 @@ class APIHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _cors_headers(self):
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        """다른 출처에 열어 주지 않는다 (2026-12-17).
+
+        전에는 `Access-Control-Allow-Origin: *` 였다. 화면과 API 는 같은 출처
+        (`toffer.co.kr/branup/branup-watcher2/`)라 CORS 가 필요 없고, 열어 두면 남의
+        사이트의 스크립트가 이 API 를 읽을 길이 생긴다. 부르는 자리가 많아 함수는
+        남겨 둔다.
+        """
 
     def _refresh_dashboard(self):
         """DB 변경 후 대시보드 HTML 재생성 (dashboard_html.py가 index.html도 함께 생성)
@@ -252,12 +262,80 @@ class APIHandler(BaseHTTPRequestHandler):
             return task_id, parts[3] if len(parts) > 3 else None
         return None, None
 
+    # ── 문 (2026-12-17, access.py) ─────────────────────────────
+    #
+    # 모든 요청이 **길을 고르기 전에** 여기를 지난다. 길마다 거는 것이 아니라
+    # 맨 앞에 하나라서, 길을 새로 더해도 막히지 않은 길이 생기지 않는다.
+
+    #: 쿠키 없이 대문 서버가 열쇠로 읽는 길. **이 둘뿐이다** (portal core/watcher.py).
+    SERVICE_PATHS = frozenset({"/api/tasks/list", "/api/task-events"})
+    PAGE_PATHS = frozenset({"/", "/index.html", "/dashboard.html"})
+
+    def _gate(self, method: str) -> bool:
+        """들여보내면 True(그리고 `self.who`), 막았으면 응답을 보내고 False."""
+        self.who = None
+        path = urlparse(self.path).path
+        page = method == "GET" and path in self.PAGE_PATHS
+        if (method == "GET" and path in self.SERVICE_PATHS
+                and access.service_ok(self.headers.get("X-Branup-Service-Key"))):
+            return True
+        try:
+            ans = access.check(self.headers.get("Cookie"))
+        except access.PortalDown:
+            self._deny(page, 503, "로그인을 확인하지 못했습니다 — 잠시 뒤 다시 열어 주세요")
+            return False
+        if isinstance(ans, access.Principal):
+            self.who = ans
+            return True
+        if ans == 401 and page:
+            self.send_response(302)
+            self.send_header("Location", f"{access.LOGIN_URL}?next={quote(PUBLIC_BASE, safe='')}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return False
+        if ans == 401:
+            self._deny(False, 401, "로그인이 필요합니다")
+        else:
+            self._deny(page, 403, "이 서비스를 쓸 권한이 없습니다. 관리자에게 요청하세요")
+        return False
+
+    def _deny(self, page: bool, code: int, msg: str) -> None:
+        if not page:
+            self._send_json({"error": msg}, code)
+            return
+        body = (
+            "<!doctype html><meta charset='utf-8'><title>업무대시보드</title>"
+            "<body style='font-family:sans-serif;padding:40px;line-height:1.7'>"
+            f"<p>{msg}</p><p><a href='/branup/'>대문으로</a></p>"
+        ).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self._gate("GET"):
+            self._route_GET()
+
+    def do_POST(self):
+        if self._gate("POST"):
+            self._route_POST()
+
+    def do_PATCH(self):
+        if self._gate("PATCH"):
+            self._route_PATCH()
+
+    def do_DELETE(self):
+        if self._gate("DELETE"):
+            self._route_DELETE()
+
     def do_OPTIONS(self):
         self.send_response(204)
         self._cors_headers()
         self.end_headers()
 
-    def do_GET(self):
+    def _route_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path
 
@@ -282,6 +360,14 @@ class APIHandler(BaseHTTPRequestHandler):
                 self.wfile.write(body)
                 return
             self._send_json({"error": "dashboard not found"}, 404)
+            return
+
+        # /api/me → 들어온 사람 (화면이 「고칠 수 있나」를 미리 가르는 데 쓴다)
+        if path == "/api/me":
+            w = self.who
+            self._send_json(None if w is None else {
+                "uid": w.uid, "name": w.name, "role": w.role,
+                "admin": w.admin, "watcher_name": w.watcher_name})
             return
 
         # /api/projects → 프로젝트 목록
@@ -352,7 +438,6 @@ class APIHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Disposition",
                                  f"attachment; filename*=UTF-8''{quote(filename)}")
                 self.send_header("Content-Length", str(filepath.stat().st_size))
-                self.send_header("Access-Control-Allow-Origin", "*")
                 self.end_headers()
                 with open(filepath, "rb") as f:
                     self.wfile.write(f.read())
@@ -480,17 +565,18 @@ class APIHandler(BaseHTTPRequestHandler):
     def _actor(self) -> "dict | None":
         """고친 사람 — **로그인한 직원** `{"id", "name"}`. 모르면 None.
 
-        화면이 보내는 이름은 믿지 않는다. 요청에 따라온 통합 로그인 쿠키를
-        포털에 물어 서버가 정한다 (`portal_login.py`). 그래서 길을 새로 만들어도
-        `actor=self._actor()` 만 넘기면 화면 쪽은 손댈 것이 없다.
+        화면이 보내는 이름은 믿지 않는다. 문(`_gate`)이 대문에 물어 정한
+        `self.who` 에서 꺼낸다 — 같은 요청에서 대문에 두 번 묻지 않는다. 그래서
+        길을 새로 만들어도 `actor=self._actor()` 만 넘기면 화면 쪽은 손댈 것이 없다.
 
-        알림에서 "본인이 바꾼 것" 을 빼는 데 쓰고, 권한 판단에는 **승인·반려에만**
-        쓴다(`_handle_stage` → `stage_flow.may_decide`). 다른 길은 여전히 누구나
-        고칠 수 있다.
+        알림에서 "본인이 바꾼 것" 을 빼는 데 쓴다. 누가 고칠 수 있나는 `permit.py`.
         """
-        return portal_login.actor(self.headers.get("Cookie"))
+        w = getattr(self, "who", None)
+        if w is None or not w.name:
+            return None
+        return {"id": w.uid, "name": w.name}
 
-    def do_PATCH(self):
+    def _route_PATCH(self):
         path = urlparse(self.path).path
 
         # /api/projects/<id> → 프로젝트 수정 (권한 체크 포함)
@@ -533,7 +619,7 @@ class APIHandler(BaseHTTPRequestHandler):
             task["following_updated"] = followed
         self._send_json(task)
 
-    def do_DELETE(self):
+    def _route_DELETE(self):
         parts = urlparse(self.path).path.strip("/").split("/")
 
         # /api/projects/<id> → 프로젝트 삭제
@@ -579,7 +665,7 @@ class APIHandler(BaseHTTPRequestHandler):
         self._refresh_dashboard()
         self._send_json({"deleted": True, "id": task_id, "removed": removed})
 
-    def do_POST(self):
+    def _route_POST(self):
         parts = urlparse(self.path).path.strip("/").split("/")
 
         # /api/agent → 에이전트 명령어
