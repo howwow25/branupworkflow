@@ -157,3 +157,13 @@ def test_pytest_ini_는_영문만_쓴다():
     # 한글이 한 글자라도 있으면 시험이 시작도 못 하고 update.ps1 이 배포를 멈춘다.
     raw = (ROOT / "pytest.ini").read_bytes()
     assert raw.isascii(), "pytest.ini 에 영문이 아닌 글자가 있습니다"
+
+def test_배포_검증은_로그인_없는_요청이_막히면_최신으로_본다():
+    # 문(_gate)이 생긴 뒤로는 쿠키 없는 요청이 길을 찾기 전에 401 로 막힌다.
+    # 옛 검증은 「task not found」 만 최신으로 봐서, 잘 올라간 서버를 옛 코드라고 했다
+    # (2026-12-17 배포). 이제는 /api/me 를 쿠키 없이 불러 401 이면 최신이다.
+    src = (ROOT / "update.ps1").read_text(encoding="utf-8")
+    step = src[src.index("[5/5]"):]
+    assert "/api/me" in step
+    assert re.search(r"-eq\s+401", step), "401 을 최신 코드로 봐야 합니다"
+    assert "task not found" not in step

@@ -141,31 +141,33 @@ Write-Host "  New API server started (port $Port)" -ForegroundColor Green
 }
 
 Write-Host '[5/5] 배포 검증...' -ForegroundColor Cyan
-# 살아있는 서버가 정말 최신 코드인지 확인한다.
-# 존재하지 않는 업무 ID로 드랍존을 호출 → 데이터는 바뀌지 않고 라우팅 유무만 판별된다.
-#   {"error":"task not found"} = 최신 코드 (엔드포인트 있음)
-#   {"error":"not found"}      = 옛 코드   (엔드포인트 없음 = 재시작 실패)
-# 404 응답이므로 Invoke-WebRequest 는 예외를 던진다. 본문을 꺼내 판별한다.
-# (PowerShell 5.1 / 7 모두에서 동작하도록 두 경로를 모두 처리)
-$probeUri = "http://127.0.0.1:$Port/api/tasks/__deploy_probe__/dropzone"
+# 살아있는 서버가 정말 최신 코드인지, 로그인 없는 요청을 막는지 확인한다.
+# /api/me 를 쿠키 없이 부른다 — 문(_gate)은 쿠키가 없으면 대문에 묻지 않고 바로 401.
+#   401 = 최신 코드 (문이 있고 막는다)
+#   404 = 옛 코드   (/api/me 가 없다 = 재시작 실패)
+#   200 = 로그인 없이 열려 있다 — 있어서는 안 된다
+# 상태 코드로만 판별한다. 본문의 한글은 PowerShell 판마다 글자가 깨질 수 있다.
+# 401/404 는 Invoke-WebRequest 가 예외를 던지므로 예외에서 코드를 꺼낸다
+# (PowerShell 5.1 / 7 모두 $_.Exception.Response.StatusCode 가 있다).
+$probeUri = "http://127.0.0.1:$Port/api/me"
+$status = 0
+$body = ''
 try {
-    $body = (Invoke-WebRequest -Method POST -Uri $probeUri -TimeoutSec 5 -UseBasicParsing).Content
+    $r = Invoke-WebRequest -Uri $probeUri -TimeoutSec 5 -UseBasicParsing
+    $status = [int]$r.StatusCode
+    $body = $r.Content
 } catch {
+    if ($_.Exception.Response) { $status = [int]$_.Exception.Response.StatusCode }
     $body = $_.ErrorDetails.Message
-    if (-not $body) {
-        try {
-            $stream = $_.Exception.Response.GetResponseStream()
-            $body = (New-Object System.IO.StreamReader($stream)).ReadToEnd()
-        } catch {
-            $body = "(probe failed: $($_.Exception.Message))"
-        }
-    }
+    if (-not $body) { $body = "(probe failed: $($_.Exception.Message))" }
 }
 
-if ($body -match 'task not found') {
-    Write-Host '  OK: 최신 코드가 서비스 중입니다.' -ForegroundColor Green
+if ($status -eq 401) {
+    Write-Host '  OK: 최신 코드가 서비스 중이고, 로그인 없는 요청을 막습니다.' -ForegroundColor Green
+} elseif ($status -eq 200) {
+    Write-Host "  WARNING: 로그인 없이 내 정보가 열립니다. 응답: $body" -ForegroundColor Red
 } else {
-    Write-Host "  WARNING: 살아있는 서버가 옛 코드입니다. 응답: $body" -ForegroundColor Red
+    Write-Host "  WARNING: 살아있는 서버가 옛 코드입니다. 응답($status): $body" -ForegroundColor Red
     Write-Host '  → 포트를 점유한 프로세스가 이 폴더의 api_server.py 가 아닐 수 있습니다:' -ForegroundColor Red
     Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue |
         Select-Object -ExpandProperty OwningProcess -Unique | ForEach-Object {
