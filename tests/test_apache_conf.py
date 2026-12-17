@@ -24,20 +24,26 @@ r"""아파치 설정이 **앱의 길**을 막지 않는가. (`apache-branup-watc
 막을 것이 **파일**이면 `<Directory>` · `<FilesMatch>` 로 막는다. 그 둘은
 디스크 위의 파일에만 걸리고, 프록시로 넘어가는 주소에는 **구조적으로 닿을 수
 없다.** 같은 일을 하면서 앱의 길을 밟지 않는다.
+
+## 2026-12-17 Ver1 을 닫았다 (portal docs/접근권한_설계.md)
+
+Ver1 주소는 전부 watcher2 로 넘기고(301) 폴더는 통째로 막는다. 구운 index.html
+에는 로그인 없이 모든 업무가 들어 있었다. 위 규칙(주소 공간에 거는 차단 금지)은
+그대로다 — 넘기는 규칙이 watcher2 의 길을 잡으면 안 된다.
 """
 import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CONF = ROOT / "apache-branup-watcher.conf"
+DIR = "C:/Bitnami/redmine-4.1.1-3/apache2/htdocs/branup/branup-watcher"
 
-#: 화면이 실제로 부르는 주소들. 전부 `/api/` 아래이고 **앱이 답해야 한다.**
+#: watcher2 화면이 실제로 부르는 주소들. Ver1 의 넘기기 규칙에 걸리면 안 된다.
 APP_PATHS = (
-    "/branup/branup-watcher/api/reports/이향석_2026-W45.md",
-    "/branup/branup-watcher/api/reports/전체_2026-W45.md",
-    "/branup/branup-watcher/api/files/565ea2c8-8fda-4070-83a5-5b48a827bfb1",
-    "/branup/branup-watcher/api/tasks/list",
-    "/branup/branup-watcher/api/task-events",
+    "/branup/branup-watcher2/",
+    "/branup/branup-watcher2/api/reports/이향석_2026-W45.md",
+    "/branup/branup-watcher2/api/files/565ea2c8-8fda-4070-83a5-5b48a827bfb1",
+    "/branup/branup-watcher2/api/tasks/list",
 )
 
 
@@ -61,65 +67,40 @@ def test_설정_파일이_있다():
 
 
 def test_주소_공간에_거는_차단이_없다():
-    """`<Location>` · `<LocationMatch>` 로는 막지 않는다.
-
-    이것이 2026-11-08 의 사고 그 자체다. 디스크를 가리려고 주소를 막으면
-    **프록시 뒤의 앱**까지 함께 막힌다.
-    """
+    """`<Location>` · `<LocationMatch>` 로는 막지 않는다 — 2026-11-08 의 사고 그 자체."""
     bad = re.findall(r"<Location(?:Match)?\b[^>]*>", _conf())
     assert not bad, (
         "주소 공간에 거는 차단이 있다: " + ", ".join(bad)
-        + " — 파일을 막으려면 <Directory> · <FilesMatch> 를 쓴다. "
-        "<Location*> 은 프록시(/api/)보다 먼저 걸려 앱 기능을 끈다."
+        + " — 파일을 막으려면 <Directory> 를 쓴다."
     )
 
 
-def test_앱으로_가는_길이_하나도_안_막힌다():
-    """설정에 적힌 **모든** 차단 정규식을 실제 주소에 대 본다.
+def _redirect():
+    m = re.search(r'^RedirectMatch\s+301\s+"([^"]+)"\s+"([^"]+)"', _conf(), re.M)
+    assert m, "Ver1 → watcher2 넘기기가 없다"
+    return m.group(1), m.group(2)
 
-    위 시험이 `<Location*>` 을 막지만, 언젠가 `<LocationMatch>` 아닌 다른
-    수단(`RewriteRule` 등)으로 같은 실수를 할 수 있다. 여기서는 **주소**로
-    직접 견준다 - 규칙이 어떤 모양이든 이 길들은 살아 있어야 한다.
-    """
-    pats = re.findall(r'<Location(?:Match)?\s+"([^"]+)"', _conf())
-    pats += re.findall(r"RewriteRule\s+(\S+)", _conf())
-    for pat in pats:
+
+def test_Ver1_주소는_watcher2_로_넘어간다():
+    pat, to = _redirect()
+    for path, want in (("/branup/branup-watcher/", "/branup/branup-watcher2/"),
+                       ("/branup/branup-watcher", "/branup/branup-watcher2"),
+                       ("/branup/branup-watcher/index.html",
+                        "/branup/branup-watcher2/index.html")):
+        m = re.search(pat, path)
+        assert m, path
+        assert m.expand(to.replace("$1", r"\1")) == want
+
+
+def test_넘기기가_watcher2_의_길을_잡지_않는다():
+    pat, _ = _redirect()
+    for p in [pat] + re.findall(r"RewriteRule\s+(\S+)", _conf()):
         for path in APP_PATHS:
-            assert not re.search(pat, path), (
-                f"규칙 {pat!r} 이 앱 주소 {path!r} 를 잡는다 — "
-                "그 길은 8800 포트의 앱으로 가는 프록시다"
-            )
+            assert not re.search(p, path), f"규칙 {p!r} 이 {path!r} 를 잡는다"
 
 
-def _files_pattern() -> str:
-    """**차단하는** `<FilesMatch>` 의 정규식.
-
-    `<FilesMatch>` 는 이 설정에 둘 있다 - 하나는 `.html` 에 `Cache-Control`
-    을 붙이는 것이고, 하나는 소스를 막는 것이다. 첫 번째를 집으면 "구운
-    페이지를 막고 있다" 는 **엉뚱한 실패**가 나온다 (처음에 그랬다).
-    `Require all denied` 가 뒤따르는 쪽만 고른다.
-    """
-    blocks = re.findall(
-        r'<FilesMatch\s+"([^"]+)"(.*?)</FilesMatch>', _conf(), re.DOTALL)
-    deny = [pat for pat, body in blocks if "Require all denied" in body]
-    assert deny, "소스를 막는 <FilesMatch> 가 사라졌다 - 그대로 내려받힌다"
-    return deny[0]
-
-
-def test_비밀이_든_파일은_여전히_막는다():
-    """**이 저장소는 htdocs 안에 있다.** `.telethon.env` 에 텔레그램 자격증명이
-    평문으로 있고, `*.session` 은 그 계정으로 로그인한 것과 같다.
-
-    사고를 고치면서 보호까지 걷어 내면 바꾼 보람이 없다.
-    """
-    pat = _files_pattern()
-    for name in (".telethon.env", "debug_session.session",
-                 "telethon_session.session", "api_server.py", "update.ps1"):
-        assert re.search(pat, name), f"{name} 이 안 막힌다"
-
-
-def test_구운_페이지는_안_막는다():
-    """막는 것은 소스다. 사람이 보는 화면까지 막으면 대시보드가 통째로 죽는다."""
-    pat = _files_pattern()
-    for name in ("index.html", "style.css", "app.js"):
-        assert not re.search(pat, name), f"{name} 까지 막고 있다"
+def test_폴더는_통째로_막는다():
+    """구운 화면·소스·비밀(`.telethon.env`, `*.session`) — 전부."""
+    assert re.search(rf'<Directory "{re.escape(DIR)}">\s*Require all denied\s*</Directory>',
+                     _conf()), "폴더 전체 차단이 없다"
+    assert "<FilesMatch" not in _conf()

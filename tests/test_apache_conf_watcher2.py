@@ -15,10 +15,19 @@ LIVE = "\n".join(ln for ln in CONF.splitlines() if not ln.lstrip().startswith("#
 DIR = "C:/Bitnami/redmine-4.1.1-3/apache2/htdocs/branup/branup-watcher2"
 
 
-def test_api_는_8801_로_간다():
-    assert re.search(r'^ProxyPass\s+"/branup/branup-watcher2/api/"\s+"http://127\.0\.0\.1:8801/api/"',
+def test_화면도_api_도_8801_을_거친다():
+    """2026-12-17 — 화면도 서버 프로그램이 로그인을 확인한 뒤 내준다(접근권한_설계.md).
+    아파치가 구운 파일을 직접 내주면 로그인 없이 모든 업무가 보인다."""
+    assert re.search(r'^ProxyPass\s+"/branup/branup-watcher2/"\s+"http://127\.0\.0\.1:8801/"',
                      LIVE, re.M)
-    assert re.search(r'^ProxyPassReverse\s+"/branup/branup-watcher2/api/"\s+"http://127\.0\.0\.1:8801/api/"',
+    assert re.search(r'^ProxyPassReverse\s+"/branup/branup-watcher2/"\s+"http://127\.0\.0\.1:8801/"',
+                     LIVE, re.M)
+    # api/ 만 넘기던 옛 줄은 없다 — 남아 있으면 화면은 여전히 아파치가 내준다
+    assert "/branup/branup-watcher2/api/" not in LIVE
+
+
+def test_빗금_없는_주소는_빗금으로():
+    assert re.search(r'^RedirectMatch\s+301\s+"\^/branup/branup-watcher2\$"\s+"/branup/branup-watcher2/"',
                      LIVE, re.M)
 
 
@@ -31,17 +40,16 @@ def test_주소_공간에_거는_차단이_없다():
     assert "<Location" not in LIVE
 
 
-def test_소스와_비밀_파일을_막는다():
-    assert f'<Directory "{DIR}">' in LIVE
-    m = re.search(r'<FilesMatch "\\.\(([^)]*)\)\$">\s*Require all denied', LIVE)
-    assert m, "확장자 차단이 없다"
-    for ext in ("env", "session", "py", "ps1", "md", "db", "log"):
-        assert ext in m.group(1).split("|"), ext
-    dm = re.search(r'<DirectoryMatch "\^C:/Bitnami/redmine-4\\.1\\.1-3/apache2/htdocs/branup/branup-watcher2/\(([^)]*)\)', LIVE)
-    assert dm, "폴더 차단이 없다"
-    for d in ("db", "files", "tests", "docs", "logs", "deploy", r"\.git", "data"):
-        assert d in dm.group(1).split("|"), d
+def test_폴더는_통째로_막는다():
+    """구운 화면·소스·비밀 — 아파치는 이 폴더의 어떤 파일도 직접 내주지 않는다.
+    프록시로 넘기는 주소에는 <Directory> 가 닿지 않으니 앱의 길은 그대로다."""
+    m = re.search(rf'<Directory "{re.escape(DIR)}">\s*Require all denied\s*</Directory>', LIVE)
+    assert m, "폴더 전체 차단이 없다"
+    assert "<FilesMatch" not in LIVE
 
 
-def test_구운_화면은_캐시하지_않게():
-    assert 'Header set Cache-Control "no-cache, must-revalidate"' in LIVE
+def test_캐시_머리는_서버가_붙인다():
+    """아파치가 파일을 내주지 않으니 Header 줄은 쓸모없다 — 서버 프로그램이 붙인다."""
+    assert "Header set Cache-Control" not in LIVE
+    src = (ROOT / "api_server.py").read_text(encoding="utf-8")
+    assert '"Cache-Control", "no-cache, no-store, must-revalidate"' in src

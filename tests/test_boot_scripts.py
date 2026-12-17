@@ -139,10 +139,11 @@ def test_배포의_git_은_사람에게_묻지_못한다():
 
 
 def test_로그는_저장소와_웹에_나가지_않는다():
-    """logs/ 는 웹이 내주는 폴더 안에 생긴다."""
+    """logs/ 는 웹이 내주는 폴더 안에 생긴다 — 2026-12-17 부터 두 폴더 다 통째로 막는다."""
     assert re.search(r"^logs/$", (ROOT / ".gitignore").read_text(encoding="utf-8"), re.M)
-    conf = (ROOT / "apache-branup-watcher.conf").read_text(encoding="utf-8")
-    assert "|logs|" in conf
+    for name in ("apache-branup-watcher.conf", "apache-branup-watcher2.conf"):
+        conf = (ROOT / name).read_text(encoding="utf-8")
+        assert re.search(r'<Directory "[^"]+">\s*Require all denied\s*</Directory>', conf), name
 
 
 def test_배포가_다른_인스턴스의_API_를_죽이지_않는다():
