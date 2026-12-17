@@ -67,12 +67,16 @@ def test_인스턴스마다_포트와_주소():
 
 
 def test_watcher2_의_역할():
+    """2026-12-17 Ver1 을 닫았다 — watcher2 가 **주 인스턴스**다(반복 회차를 만들고
+    Ver1 화면을 굽지 않는다). 화면은 자기 폴더에, DB 는 그대로 형제 폴더의 것."""
     w2 = _branch("watcher2")
-    for line in ("$env:BRANUP_ROLE = 'secondary'",
-                 "$env:BRANUP_WEB_DIR = $InstanceRoot",
-                 "$env:BRANUP_PEER_DIR = $PeerRoot",
+    for line in ("$env:BRANUP_WEB_DIR = $InstanceRoot",
                  "$Branch = 'watcher2'"):
         assert line in w2, line
+    assert "$env:BRANUP_ROLE = 'secondary'" not in w2
+    assert "$env:BRANUP_PEER_DIR = $PeerRoot" not in w2
+    # 같은 창에 남은 옛 값이 secondary 로 되돌리지 않게 지운다
+    assert "foreach ($v in 'BRANUP_ROLE', 'BRANUP_PEER_DIR')" in w2
     # 기존 쪽은 그 값을 지운다 — 같은 창에서 watcher2 를 먼저 돌렸어도 기존이 watcher2 처럼 돌지 않게
     assert "'BRANUP_ROLE', 'BRANUP_WEB_DIR', 'BRANUP_PEER_DIR'" in _branch("main")
     assert "$Branch = 'main'" in _branch("main")

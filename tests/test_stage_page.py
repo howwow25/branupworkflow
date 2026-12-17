@@ -240,12 +240,11 @@ def test_상세창은_브라우저_폭의_절반():
     assert "width: max(520px, 50vw);" in css[:200]
 
 
-def test_Ver1_Ver2_오가는_버튼(baked):
-    """새로고침 버튼 옆에서 두 화면을 오간다(2026-12-08 사용자 요청)."""
-    v1 = baked()
-    assert 'class="ver-switch" href="/branup/branup-watcher2/"' in v1 and "Ver2 →</a>" in v1
-    v2 = baked(BRANUP_ROLE="secondary")
-    assert 'class="ver-switch" href="/branup/branup-watcher/"' in v2 and "← Ver1</a>" in v2
+def test_Ver1_Ver2_오가는_버튼이_없다(baked):
+    """2026-12-08 에 붙였던 단추 — 2026-12-17 Ver1 을 닫아 뺐다."""
+    for html in (baked(), baked(BRANUP_ROLE="secondary")):
+        assert 'class="ver-switch"' not in html
+        assert 'href="/branup/branup-watcher/"' not in html
 
 
 # ── 직원 필터: 담당자 OR 보고/결정 대상 ──────────────────────────

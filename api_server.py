@@ -538,7 +538,13 @@ class APIHandler(BaseHTTPRequestHandler):
         m = re.match(r'^/api/reports/([^/]+\.md)$', path)
         if m:
             filename = unquote(m.group(1))
-            filepath = Path(DATA_DIR) / "reports" / filename
+            reports_dir = (Path(DATA_DIR) / "reports").resolve()
+            filepath = (reports_dir / filename).resolve()
+            # %5C(\) · %2F(/) 로 감싼 ../ 가 data 폴더 밖 파일을 내려받지 못하게 (2026-12-17)
+            if ("/" in filename or "\\" in filename or ".." in filename
+                    or filepath.parent != reports_dir):
+                self._send_json({"error": "잘못된 파일 이름입니다"}, 400)
+                return
             if filepath.exists():
                 self.send_response(200)
                 self.send_header("Content-Type", "text/markdown; charset=utf-8")
@@ -2069,10 +2075,12 @@ class BranupServer(ThreadingHTTPServer):
 
 
 def main():
-    server = BranupServer(("0.0.0.0", PORT), APIHandler)
+    # 바깥은 Apache 만 통한다 — 0.0.0.0 으로 열면 내부망에서 포트로 바로 붙어 문을 돌아간다.
+    bind = os.environ.get("BRANUP_BIND", "127.0.0.1")
+    server = BranupServer((bind, PORT), APIHandler)
     if role.is_secondary():
         threading.Thread(target=watch_for_changes, daemon=True).start()
-    print(f"🔌 브랜업 API 서버 시작: http://0.0.0.0:{PORT}")
+    print(f"🔌 브랜업 API 서버 시작: http://{bind}:{PORT}")
     print(f"   대시보드: http://localhost:{PORT}")
     print(f"   엔드포인트: /api/tasks/* | /api/agent")
     print(f"   종료: Ctrl+C")

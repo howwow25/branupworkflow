@@ -8,8 +8,11 @@
 #
 # 같은 저장소의 watcher2 브랜치를 htdocs\branup\branup-watcher2 에 clone 해 둔 것이다.
 # **업무 DB 는 기존 것을 같이 쓴다** - 데이터 폴더가 형제 branup-watcher\data 다.
-# 화면은 자기 폴더에 굽고(BRANUP_WEB_DIR), 반복 보충과 텔레그램은 하지 않는다
-# (BRANUP_ROLE=secondary, role.py). 바꾼 뒤에는 기존 화면도 다시 굽는다(BRANUP_PEER_DIR).
+# 화면은 자기 폴더에 굽는다(BRANUP_WEB_DIR).
+#
+# 2026-12-17 Ver1 을 닫았다(포털 docs/접근권한_설계.md) - watcher2 가 이제 **주 인스턴스**다.
+# 반복 보충과 텔레그램을 맡고(BRANUP_ROLE 없음), Ver1 화면은 굽지 않는다(BRANUP_PEER_DIR 없음).
+# 기존 8800 서버(Watcher-Startup)는 끄고 써야 반복 회차가 두 번 생기지 않는다.
 #
 # ## 포트와 주소는 셸 값을 믿지 않는다
 #
@@ -28,10 +31,12 @@ if ($InstanceName -eq 'branup-watcher2') {
     if (-not (Test-Path $PeerDb)) {
         throw "기존 업무 DB 가 없습니다: $PeerDb  (watcher2 는 기존 branup-watcher 의 DB 를 같이 씁니다)"
     }
-    $env:BRANUP_ROLE = 'secondary'
+    # 같은 창에 남은 옛 값이 secondary 로 되돌리지 않게 지운다
+    foreach ($v in 'BRANUP_ROLE', 'BRANUP_PEER_DIR') {
+        Remove-Item "Env:$v" -ErrorAction SilentlyContinue
+    }
     $env:BRANUP_DATA_DIR = Join-Path $PeerRoot 'data'
     $env:BRANUP_WEB_DIR = $InstanceRoot
-    $env:BRANUP_PEER_DIR = $PeerRoot
     $env:BRANUP_API_PORT = '8801'
     $env:BRANUP_API_BASE = '/branup/branup-watcher2/api'
     $TaskName = 'Watcher2-Startup'

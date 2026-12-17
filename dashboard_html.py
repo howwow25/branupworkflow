@@ -1038,13 +1038,8 @@ def render():
 </div>
 </details>"""
 
-    # Ver1(기존)·Ver2(watcher2)를 오가는 버튼 — 새로고침 옆.
-    if _role.is_secondary():
-        ver_switch_html = ('<a class="ver-switch" href="/branup/branup-watcher/" '
-                           'title="기존 대시보드(마감일 기준)">← Ver1</a>')
-    else:
-        ver_switch_html = ('<a class="ver-switch" href="/branup/branup-watcher2/" '
-                           'title="새 대시보드(대기·진행중·보고/결정·완료)">Ver2 →</a>')
+    # Ver1 을 닫아(2026-12-17) Ver1·Ver2 를 오가는 단추는 없다.
+    ver_switch_html = ""
 
     # 주간리포트는 두 화면 다 만든다 — 내려받는 파일이다 (2026-12-10, Ver2 로 옮기면서).
     weekly_btn_html = ('<button class="weekly-report-btn" id="weeklyReportBtn" '
