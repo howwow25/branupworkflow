@@ -57,3 +57,26 @@ def test_프로젝트창은_ME_admin_이나_담당자일_때만_고친다():
     s = _script(_html())
     assert "function canEditProject(" in s
     assert "ME.admin" in s
+
+
+def _fn(s, name):
+    i = s.index("function " + name + "(")
+    j = s.index("\nfunction ", i + 1)
+    return s[i:j]
+
+
+def test_모두_업무_완료는_고친_것이_있을_때만_저장한다():
+    """완료 버튼이 늘 전체 저장(PATCH)을 먼저 보내, 진행만 되는 사람에게 가짜 403 경고가 떴다."""
+    f = _fn(_script(_html()), "completeTask")
+    assert "taskEditsDirty(" in f
+
+
+def test_가져가기는_담당자만_보낸다():
+    """가져가기(ro + claim)는 담당자 하나만, 범위 없이 보낸다 — 날짜 형식 차이로 막히지
+    않게, 「이후 모두」로 남의 회차까지 번지지 않게."""
+    s = _script(_html())
+    f = _fn(s, "doSaveTask")
+    assert "classList.contains('ro')" in f
+    assert "data = {{ assignee: data.assignee }}".replace("{{", "{").replace("}}", "}") in f
+    g = _fn(s, "saveTask")
+    assert "classList.contains('ro')" in g

@@ -3406,6 +3406,8 @@ function saveTask(btnEl) {{
         if ((data[k] || '') !== (orig[k] || '')) {{ changed = true; break; }}
     }}
     var s = orig.series_id ? SERIES_DATA[orig.series_id] : null;
+    // 가져가기(보기만 + 미정)는 이 회차만 — 묻지 않는다(applyTaskPermission)
+    if (modalEl.classList.contains('ro')) changed = false;
     if (s && changed) {{
         var box = modalEl.querySelector('.scope-ask');
         box.innerHTML = '반복 업무입니다. 고친 내용을 어디까지 반영할까요?<br>' +
@@ -3426,6 +3428,9 @@ function doSaveTask(btnEl, scope) {{
     hideScopeAsk(modalEl);
     var data = collectTaskEdits(modalEl);
     if (!data) return;
+    // 가져가기는 담당자 하나만, 이 회차만 보낸다 — 다른 칸은 날짜 형식 차이만으로도
+    // 「바꿨다」로 읽혀 서버가 막는다(permit.can_claim).
+    if (modalEl.classList.contains('ro')) {{ data = {{ assignee: data.assignee }}; scope = 'this'; }}
     data.scope = scope || 'this';
     fetch(API + '/tasks/' + m.taskId, {{
         method: 'PATCH', headers: {{ 'Content-Type': 'application/json' }},
@@ -3742,11 +3747,15 @@ function completeTask(btnEl) {{
     }};
     if (!data.title) {{ showToast('제목은 필수입니다', true); return; }}
 
-    fetch(API + '/tasks/' + m.taskId, {{
-        method: 'PATCH', headers: {{ 'Content-Type': 'application/json' }},
-        body: JSON.stringify(data)
-    }})
-    .then(function(r) {{ return r.json(); }})
+    // 고친 것이 있을 때만 저장한다 — 「모두」 업무는 진행·완료만 되는 사람이 누르므로,
+    // 늘 저장부터 보내면 서버가 403 을 주고 가짜 「권한 없음」 경고가 떴다(2026-12-17).
+    var save = taskEditsDirty(data, modalEl._origTask || {{}})
+        ? fetch(API + '/tasks/' + m.taskId, {{
+              method: 'PATCH', headers: {{ 'Content-Type': 'application/json' }},
+              body: JSON.stringify(data)
+          }}).then(function(r) {{ return r.json(); }})
+        : Promise.resolve(null);
+    save
     .then(function() {{
         return fetch(API + '/tasks/' + m.taskId + '/complete', {{ method: 'POST' }});
     }})

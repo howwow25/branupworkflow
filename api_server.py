@@ -365,6 +365,11 @@ class APIHandler(BaseHTTPRequestHandler):
             if parts == ["api", "weekly-report"]:
                 assignee = (parse_qs(parsed.query).get("assignee", [""])[0] or "")
                 return self._allow(permit.can_read_weekly(who, assignee), self._MSG_TASK)
+            # 만들어 둔 리포트 파일도 같은 규칙 — 이름이 `{담당자}_{주}.md`, 전체는 `전체_…`.
+            # 여기를 빼면 위 검사는 이름만 알면 돌아갈 수 있다(최종 검토 2026-12-17).
+            if len(parts) == 3 and parts[:2] == ["api", "reports"] and not who.admin:
+                owner = parts[2].rsplit("_", 1)[0] if "_" in parts[2] else ""
+                return self._allow(permit.can_read_weekly(who, owner), self._MSG_TASK)
             return True
         if who.admin:
             return True
@@ -412,6 +417,10 @@ class APIHandler(BaseHTTPRequestHandler):
                 if self._may_edit(who, task):
                     return True
                 body = self._parse_body()
+                # 가져가기는 **이 회차만**. scope=following 이면 처리기가 이후 회차(남의
+                # 것)의 담당자까지 나로 바꾼다(최종 검토 2026-12-17).
+                if body.get("scope") == "following":
+                    return self._allow(False, self._MSG_TASK)
                 changed = {k: v for k, v in body.items()
                            if k != "scope" and str(task.get(k) or "") != str(v or "")}
                 return self._allow(permit.can_claim(who, task, changed), self._MSG_TASK)

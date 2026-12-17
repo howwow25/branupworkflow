@@ -108,3 +108,12 @@ def test_서비스_열쇠(monkeypatch):
     assert access.service_ok("k-123") is True
     assert access.service_ok("k-124") is False
     assert access.service_ok(None) is False
+
+
+def test_다른_쿠키가_깨져_있어도_토큰을_찾는다():
+    """SimpleCookie 는 못 읽는 쿠키를 만나면 그 뒤를 다 버린다 — 대문(Starlette)은 읽는다."""
+    assert access.token('pref={"x":1}; branup_sso=abc') == "abc"
+    assert access.token('a[b]=1; branup_sso=abc; c=d') == "abc"
+    assert access.token('x="unbalanced; branup_sso=abc') == "abc"
+    assert access.token("branup_sso=") is None
+    assert access.token("other=1") is None

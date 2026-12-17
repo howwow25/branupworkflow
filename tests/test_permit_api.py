@@ -240,3 +240,32 @@ def test_모두_미정_업무의_can(base, request, fixture, who, want):
                                  headers={"Cookie": f"branup_sso={who}"})
     with urllib.request.urlopen(req) as r:
         assert json.loads(r.read())["can"] == want
+
+
+# ── 최종 검토 뒤 고친 것 (2026-12-17) ─────────────────────────
+
+def test_가져가기에_이후_모두를_붙여_남의_회차를_못_가져간다(base, room):
+    """미정 회차를 가져가며 scope=following 을 붙이면 이후 회차(남의 것)까지 내 것이 됐다."""
+    first = db.create_task(room["id"], title="반복", assignee="미정",
+                           actor={"id": 1, "name": "관리자"})
+    assert call(base, "PATCH", f"/api/tasks/{first['id']}", "other",
+                {"assignee": "최유미", "scope": "following"}) == 403
+    assert call(base, "PATCH", f"/api/tasks/{first['id']}", "other",
+                {"assignee": "최유미", "scope": "this"}) == 200
+
+
+@pytest.mark.parametrize("who,name,want", [
+    ("other", "이향석_2026-W45.md", 403),
+    ("owner", "이향석_2026-W45.md", 200),
+    ("owner", "전체_2026-W45.md", 403),
+    ("admin", "전체_2026-W45.md", 200),
+    ("nopair", "이향석_2026-W45.md", 403),
+])
+def test_리포트_파일도_본인_것만(base, who, name, want):
+    """/api/weekly-report 만 막고 /api/reports/<이름>.md 는 누구나 내려받았다."""
+    from pathlib import Path
+    reports = Path(api_server.DATA_DIR) / "reports"
+    reports.mkdir(parents=True, exist_ok=True)
+    (reports / name).write_text("# r", encoding="utf-8")
+    from urllib.parse import quote
+    assert call(base, "GET", "/api/reports/" + quote(name), who) == want

@@ -36,7 +36,6 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from http.cookies import CookieError, SimpleCookie
 from typing import Dict, Optional, Tuple, Union
 
 log = logging.getLogger(__name__)
@@ -80,16 +79,23 @@ _lock = threading.Lock()
 
 
 def token(cookie_header: Optional[str]) -> Optional[str]:
-    """`Cookie:` 머리에서 통합 로그인 토큰만 꺼낸다."""
+    """`Cookie:` 머리에서 통합 로그인 토큰만 꺼낸다.
+
+    `;` 로 쪼개 이름을 맞춘다(대문 Starlette 와 같은 방식). `SimpleCookie` 는 못
+    읽는 쿠키(JSON 값, `a[b]` 이름, 짝 안 맞는 따옴표)를 만나면 **그 뒤를 다
+    버려서**, 같은 호스트의 다른 앱 쿠키 하나 때문에 로그인한 사람이 영영 401
+    이었다(최종 검토 2026-12-17).
+    """
     if not cookie_header:
         return None
-    jar = SimpleCookie()
-    try:
-        jar.load(cookie_header)
-    except CookieError:
-        return None
-    m = jar.get(COOKIE)
-    return (m.value or None) if m else None
+    for part in cookie_header.split(";"):
+        name, sep, value = part.partition("=")
+        if sep and name.strip() == COOKIE:
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] == '"':
+                value = value[1:-1]
+            return value or None
+    return None
 
 
 def _ask(tok: str) -> Answer:
