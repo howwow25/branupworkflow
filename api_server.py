@@ -673,6 +673,15 @@ class APIHandler(BaseHTTPRequestHandler):
 
         # 단계 이력 — 반려 사유를 반려된 사람이 봐야 한다.
         task = {**task, "stage_log": stage_flow.history([task_id]).get(task_id, [])}
+        # 화면이 단추를 숨길지 정한다(보기만). 막는 것은 _authorize 다.
+        if self.who is not None:
+            creator = task_creator_uid(task_id)
+            task["can"] = {
+                "edit": permit.can_edit_task(self.who, task, creator),
+                "progress": permit.can_progress_task(self.who, task, creator),
+                "claim": permit.can_claim(self.who, task,
+                                          {"assignee": self.who.watcher_name or ""}),
+            }
         self._send_json(task)
 
     def _actor(self) -> "dict | None":

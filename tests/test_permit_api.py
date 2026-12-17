@@ -213,3 +213,30 @@ def test_남의_주간보고는_못_받는다(base):
 def test_표에_없는_쓰기_길은_관리자만(base):
     assert call(base, "POST", "/api/nothing-here", "other") == 403
     assert call(base, "POST", "/api/nothing-here", "admin") == 404
+
+
+@pytest.mark.parametrize("who,want", [
+    ("admin", {"edit": True, "progress": True, "claim": False}),
+    ("boss", {"edit": True, "progress": True, "claim": False}),     # 지시한 사람
+    ("owner", {"edit": True, "progress": True, "claim": False}),
+    ("other", {"edit": False, "progress": False, "claim": False}),
+    ("nopair", {"edit": False, "progress": False, "claim": False}),
+])
+def test_업무_상세에_can_이_붙는다(base, ordered, who, want):
+    req = urllib.request.Request(base + f"/api/tasks/{ordered['id']}",
+                                 headers={"Cookie": f"branup_sso={who}"})
+    with urllib.request.urlopen(req) as r:
+        assert json.loads(r.read())["can"] == want
+
+
+@pytest.mark.parametrize("fixture,who,want", [
+    ("everyone", "other", {"edit": False, "progress": True, "claim": False}),
+    ("unassigned", "other", {"edit": False, "progress": False, "claim": True}),
+    ("unassigned", "nopair", {"edit": False, "progress": False, "claim": False}),
+])
+def test_모두_미정_업무의_can(base, request, fixture, who, want):
+    task = request.getfixturevalue(fixture)
+    req = urllib.request.Request(base + f"/api/tasks/{task['id']}",
+                                 headers={"Cookie": f"branup_sso={who}"})
+    with urllib.request.urlopen(req) as r:
+        assert json.loads(r.read())["can"] == want

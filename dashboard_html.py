@@ -30,10 +30,9 @@ API_BASE = os.environ.get("BRANUP_API_BASE", "")
 #:
 #: 비워 두면 화면이 `/branup/portal/api` 로 짐작한다 — `API_BASE` 가 자기
 #: 위치에서 API 를 찾아내는 것과 같은 방식이다.
-PORTAL_API = os.environ.get("BRANUP_PORTAL_API", "")
 
 sys.path.insert(0, str(Path(__file__).parent))
-from roster import ROSTER, MANAGERS, ALL_HANDS, RESIGNED
+from roster import ROSTER, ALL_HANDS, RESIGNED
 import os as _os_dash
 if _os_dash.environ.get("BRANUP_API_URL"):
     from branup_api import get_active_tasks, get_completed_tasks, get_projects
@@ -1089,9 +1088,17 @@ body {{
 .header .sub {{ color: #8b949e; font-size: 13px; margin-top: 4px; }}
 .header .refresh-btn {{ background: none; border: 1px solid #30363d; color: #c9d1d9; cursor: pointer; font-size: 18px; padding: 2px 8px; border-radius: 6px; margin-left: 10px; vertical-align: middle; }}
 .header .refresh-btn:hover {{ background: #21262d; border-color: #58a6ff; color: #58a6ff; }}
-.header .ver-switch {{ display: inline-block; margin-left: 8px; padding: 3px 12px; font-size: 13px; font-weight: 700;
-    color: #58a6ff; border: 1px solid #1f6feb; border-radius: 6px; text-decoration: none; vertical-align: middle; }}
-.header .ver-switch:hover {{ background: #1f6feb; color: #fff; }}
+/* 남의 업무는 보기만 (2026-12-17) — applyTaskPermission 이 붙인다. 파일 목록처럼
+   나중에 그려지는 것도 가려야 해서 class 로 숨긴다. 막는 것은 서버다(403). */
+.modal.ro .modal-btn-delete, .modal.ro .recur-stop-btn, .modal.ro .file-dropzone,
+.modal.ro .file-del, .modal.ro .related-input, .modal.ro .related-input + button,
+.modal.ro.noclaim .modal-btn-save,
+.modal.noprog .modal-btn-complete, .modal.noprog .modal-btn-uncomplete,
+.modal.noprog .modal-btn-dropzone, .modal.noprog .modal-btn-undropzone,
+.modal.noprog .stage-actions .btn-stage:not(.ok):not(.no) {{ display: none !important; }}
+.modal.ro .summary-view {{ cursor: default; }}
+.modal .ro-note {{ margin: 0 0 10px; padding: 6px 10px; font-size: 12px; color: #8b949e;
+    background: #161b22; border: 1px solid #2a2d3a; border-radius: 6px; }}
 .filters {{
     display: flex; gap: 8px; padding: 12px 32px;
     background: #16181d; border-bottom: 1px solid #2a2d3a;
@@ -2147,6 +2154,29 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {{
 
 <div class="footer">브랜업 대시보드 · {now_str} · 10분 자동갱신</div>
 <script>
+// ── 로그인·권한 (2026-12-17, 포털 docs/접근권한_설계.md) ──
+// 모든 요청은 서버가 대문 쿠키로 확인한다. 401(로그인 안 됨·만료)이면 대문
+// 로그인으로 보내고 돌아올 자리를 next 로 넘긴다. 403 이면 서버가 말한 까닭을
+// 보인다 — 본문은 clone() 으로 읽어 원래 처리기도 그대로 받는다.
+// 다른 스크립트보다 먼저 둔다: 처음 부르는 fetch 부터 걸려야 한다.
+(function() {{
+    var origFetch = window.fetch.bind(window);
+    var leaving = false;
+    window.fetch = function(input, init) {{
+        return origFetch(input, init).then(function(r) {{
+            if (r.status === 401 && !leaving) {{
+                leaving = true;
+                location.href = '/branup/portal/login?next=' + encodeURIComponent(location.pathname + location.search);
+            }} else if (r.status === 403) {{
+                r.clone().json()
+                    .then(function(b) {{ alert((b && b.error) || '권한이 없습니다'); }})
+                    .catch(function() {{ alert('권한이 없습니다'); }});
+            }}
+            return r;
+        }});
+    }};
+}})();
+
 var TASKS_DATA = {tasks_json};
 var PROJECTS_DATA = {projects_json};
 var SERIES_DATA = {series_json};
@@ -2348,7 +2378,7 @@ function updateCounts() {{
 }}
 
 // ── 내가 처리할 결정 ──
-// 대상 이름은 업무 앱 이름이다. 포털이 짝 표로 알려 준다(/auth/watcher-name).
+// 대상 이름은 업무 앱 이름이다. 이 서버의 /api/me 가 대문 짝 표로 알려 준다(askWhoami).
 // 짝이 없으면 포털 이름으로 — 서버의 승인 검사(stage_flow.may_decide)와 같은 규칙.
 var MY_WATCHER = null;
 
@@ -2537,27 +2567,17 @@ function filterByProject(projectId) {{
     updateCounts();
 }}
 
-// ── 누가 보고 있나 — 포털에 물어본다 ───────────────────────
+// ── 누가 보고 있나 — 이 서버의 /api/me (2026-12-17) ──
 //
-// 포털과 같은 호스트에 있으므로 **포털의 로그인 쿠키가 이 화면에도 온다.**
-// 같은 출처라 CORS 도 없다. 제목에 이름을 띄우는 데 쓴다.
+// 서버가 대문 쿠키로 이미 확인한 사람을 돌려준다 — 대문에 따로 묻지 않는다.
+// {{uid, name, role, admin, watcher_name}}. watcher_name 은 대문의 짝 표가 주는
+// 이 앱의 담당자 이름이다.
 //
-// ⚠️ **업무를 바꾼 사람은 여기서 정하지 않는다.** 서버가 같은 쿠키를 포털에
-// 물어 직접 정한다 (`portal_login.py`). 화면이 이름을 실어 보내면, 그 이름을
-// 빠뜨린 길 하나로 본인에게 알림이 간다 — 2026-11-12 에 완료처리 버튼이
-// 그랬다.
-//
-// 실패해도 화면은 그대로 돈다. 포털이 꺼져 있거나 `file://` 로 열었으면
-// 제목에 이름이 안 뜰 뿐이다.
-var PORTAL_API = '{PORTAL_API}';
+// ⚠️ **업무를 바꾼 사람도, 고칠 수 있는지도 서버가 정한다.** 화면은 이름을
+// 실어 보내지 않는다 — 2026-11-12 에 완료처리 버튼이 이름을 빠뜨려 본인에게
+// 알림이 갔다. ME 는 단추를 보일지 정하는 데만 쓴다. 막는 것은 서버(403)다.
 var ROSTER_NAMES = {roster_json};
-
-function portalBase() {{
-    if (PORTAL_API) return PORTAL_API;
-    var p = window.location.protocol;
-    if (p !== 'http:' && p !== 'https:') return '';   // file:// — 포털이 없다
-    return window.location.origin + '/branup/portal/api';
-}}
+var ME = null;
 
 function showWhoami(name) {{
     var el = document.getElementById('whoami');
@@ -2565,33 +2585,26 @@ function showWhoami(name) {{
     document.title = '브랜업 대시보드 - ' + name;
 }}
 
-function askPortalWhoami() {{
-    var base = portalBase();
-    if (!base) return;
-    fetch(base + '/auth/me', {{ credentials: 'same-origin' }})
+function askWhoami() {{
+    fetch(API + '/me', {{ credentials: 'same-origin' }})
         .then(function(r) {{ return r.ok ? r.json() : null; }})
         .then(function(me) {{
             if (!me || !me.name) return;
+            ME = me;
             showWhoami(me.name);
-            fetch(base + '/auth/watcher-name', {{ credentials: 'same-origin' }})
-                .then(function(r) {{ return r.ok ? r.json() : null; }})
-                .catch(function() {{ return null; }})
-                .then(function(w) {{
-                    MY_WATCHER = (w && w.watcher_name) || me.name;
-                    markMine();
-                }});
-            // 포털 이름이 업무 담당자 명단에 없으면 이 사람에게 업무를 맡길
-            // 수 없다. 숨기지 말고 말해 준다.
-            if (ROSTER_NAMES.indexOf(me.name) === -1) {{
+            MY_WATCHER = me.watcher_name || me.name;
+            markMine();
+            // 짝이 없으면 아무 업무도 내 것이 아니다(보기만). 숨기지 말고 말해 준다.
+            if (!me.admin && (!me.watcher_name || ROSTER_NAMES.indexOf(me.watcher_name) === -1)) {{
                 var h1 = document.getElementById('whoami');
                 if (h1) {{
                     h1.textContent = ' - ' + me.name + ' ⚠️';
-                    h1.title = '이 이름이 업무 담당자 명단에 없습니다 — '
-                        + '관리자에게 확인하세요 (roster.py)';
+                    h1.title = '업무대시보드 담당자 이름과 짝지어지지 않아 보기만 됩니다 — '
+                        + '관리자에게 짝짓기를 요청하세요';
                 }}
             }}
         }})
-        .catch(function() {{ /* 포털을 못 읽었다. 제목에 이름이 안 뜰 뿐이다 */ }});
+        .catch(function() {{ /* 못 읽었다. 제목에 이름이 안 뜰 뿐이다 */ }});
 }}
 
 // 현지 날짜를 `YYYY-MM-DD` 로.
@@ -2945,6 +2958,39 @@ function populateModal(modalEl, task) {{
     if (isStaticHost) {{
         modalEl.querySelectorAll('.btn-save, .btn-complete, .btn-delete, .btn-uncomplete, .btn-dropzone, .recur-stop-btn').forEach(function(btn) {{ btn.classList.add('disabled'); }});
         modalEl.querySelector('.series-rename-toggle').disabled = true;
+    }}
+
+    applyTaskPermission(modalEl, task);
+}}
+
+// ── 남의 업무는 보기만 (2026-12-17) ──
+// 서버가 업무 상세에 붙여 주는 task.can = {{edit, progress, claim}} 을 따른다
+// (permit.py 와 같은 규칙 — 「내가 지시한 업무」는 화면이 모르므로 서버가 센다).
+// 구운 자료(TASKS_DATA)나 저장 응답에는 can 이 없다 — 그때는 이전 상태를 둔다.
+// 숨기는 것은 편의일 뿐이고, 막는 것은 서버(403)다.
+function applyTaskPermission(modalEl, task) {{
+    var can = task.can;
+    if (!can) return;
+    var edit = !!can.edit, progress = edit || !!can.progress, claim = !!can.claim;
+    modalEl.classList.toggle('ro', !edit);
+    modalEl.classList.toggle('noclaim', !claim);
+    modalEl.classList.toggle('noprog', !progress);
+    modalEl.querySelectorAll('.edit-title, .edit-start, .edit-due, .edit-summary, .edit-feedback, ' +
+                             '.edit-priority, .edit-project, .series-rename-toggle')
+        .forEach(function(el) {{ el.disabled = !edit; }});
+    // 「미정」 업무는 담당자를 나로 바꾸는 것만 된다
+    modalEl.querySelector('.edit-assignee').disabled = !(edit || claim);
+    var note = modalEl.querySelector('.ro-note');
+    if (!edit && !note) {{
+        note = document.createElement('div');
+        note.className = 'ro-note';
+        modalEl.querySelector('.modal-body').insertBefore(note, modalEl.querySelector('.modal-body').firstChild);
+    }}
+    if (note) {{
+        note.style.display = edit ? 'none' : '';
+        note.textContent = claim ? '👀 담당자가 정해지지 않은 업무입니다 — 담당자를 나로 바꿔 저장하면 가져옵니다.'
+            : progress ? '👀 「모두」 업무입니다 — 진행·완료만 할 수 있습니다.'
+            : '👀 다른 사람의 업무라 보기만 됩니다.';
     }}
 }}
 
@@ -3999,6 +4045,9 @@ function showSummaryEditor(ta, focus) {{
 function editSummary(view, ev) {{
     // 링크·그림을 누른 것은 편집이 아니다.
     if (ev && ev.target.closest('a')) return;
+    // 보기만 되는 업무(applyTaskPermission)
+    var m = view.closest('.modal');
+    if (m && m.classList.contains('ro')) return;
     showSummaryEditor(view.parentElement.querySelector('.edit-summary'), true);
 }}
 
@@ -4460,6 +4509,16 @@ function quickRegister() {{
 }})();
 
 // ── 프로젝트 모달 ──
+// 프로젝트를 고칠 수 있나 — 관리자(대문 ADMIN)이거나 프로젝트 담당자(정확히 같은 이름).
+// 서버의 permit.can_edit_project 와 같은 규칙. ME 를 아직 모르면 막지 않는다(서버가 막는다).
+function canEditProject(proj) {{
+    if (!ME) return true;
+    if (ME.admin) return true;
+    if (!ME.watcher_name) return false;
+    return String(proj.assignees || '').split(',').map(function(s) {{ return s.trim(); }})
+        .indexOf(ME.watcher_name) !== -1;
+}}
+
 function openProjectModal(projectId) {{
     var modalEl = document.createElement('div');
     modalEl.className = 'modal project-modal wide';
@@ -4521,6 +4580,15 @@ function openProjectModal(projectId) {{
     autoGrowField(modalEl.querySelector('.proj-desc'));
     if (isEdit) {{
         renderProjectFiles(modalEl, projectId);
+        if (!canEditProject(proj)) {{
+            // 보기만 — 하위 업무 추가는 누구나 된다(업무 등록과 같다)
+            modalEl.classList.add('ro');
+            modalEl.querySelectorAll('.proj-title, .proj-desc, .proj-status, .proj-start, .proj-end, .proj-assignees')
+                .forEach(function(el) {{ el.disabled = true; }});
+            modalEl.querySelectorAll('.btn-row .btn-primary, .btn-row .btn-complete, .btn-row .btn-uncomplete, ' +
+                                     '.btn-row .btn-dropzone, .btn-row .btn-danger')
+                .forEach(function(el) {{ el.style.display = 'none'; }});
+        }}
     }}
 }}
 
@@ -4531,8 +4599,7 @@ function saveProject(projectId, modalEl) {{
         status: modalEl.querySelector('.proj-status').value,
         start_date: modalEl.querySelector('.proj-start').value || null,
         expected_end_date: modalEl.querySelector('.proj-end').value || null,
-        assignees: modalEl.querySelector('.proj-assignees').value.trim(),
-        _editor: (document.querySelector('.filter-btn:not(.proj):not(.urgent).active') || {{}}).textContent || ''
+        assignees: modalEl.querySelector('.proj-assignees').value.trim()
     }};
     if (!data.title) {{ showToast('제목은 필수입니다', true); return; }}
 
@@ -4623,15 +4690,12 @@ function uncompleteProjectFromModal(btn) {{
 }}
 
 function patchProjectStatus(pid, status, modalEl, okMsg) {{
+    // 누가 할 수 있는지는 서버가 정한다 — 프로젝트 담당자와 관리자(대문 ADMIN).
+    // 전에는 상단 필터 단추 글자를 이름 목록과 견줬다 — 아무나 그 단추를 누를 수 있었다.
     var editor = ((document.querySelector('.filter-btn:not(.proj):not(.urgent).active') || {{}}).textContent || '').trim();
-    var managers = {json.dumps(MANAGERS, ensure_ascii=False)};
-    if (managers.indexOf(editor) === -1) {{
-        showToast('완료처리는 ' + managers.join(' 또는 ') + '만 가능합니다. 상단 필터에서 본인 이름을 선택 후 다시 시도하세요.', true);
-        return;
-    }}
     fetch(API + '/projects/' + pid, {{
         method: 'PATCH', headers: {{ 'Content-Type': 'application/json' }},
-        body: JSON.stringify({{ status: status, _editor: editor.trim() }})
+        body: JSON.stringify({{ status: status }})
     }})
     .then(function(r) {{ return r.json(); }})
     .then(function(res) {{
@@ -4787,7 +4851,7 @@ function openFromLink() {{
 }}
 window.addEventListener('load', openFromLink);
 // 포털에 "누가 보고 있나" 를 묻는다. 실패해도 화면은 그대로 돈다.
-window.addEventListener('load', askPortalWhoami);
+window.addEventListener('load', askWhoami);
 </script>
 <!--
   브랜업 포털로 돌아가는 홈 단추. (portal/docs/홈버튼.md)
