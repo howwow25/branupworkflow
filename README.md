@@ -43,18 +43,27 @@ API 로그는 `logs\api-날짜.log/.err`.
 > ⚠️ **서버의 IIS(W3SVC)는 꺼 두어야 한다.** 부팅할 때 아파치보다 먼저 80 포트를
 > 잡으면 아파치 뒤의 앱이 모두 안 된다. `Set-Service W3SVC,WAS -StartupType Disabled`.
 
-### watcher2 — 같은 DB 를 쓰는 두 번째 화면
+### watcher2 — 지금 쓰는 화면 (Ver1 은 닫았다, 2026-12-17)
 
-업무를 **대기 / 진행중 / 보고·결정 / 완료** 로 보여 주는 새 화면이다. 기존 화면을
-건드리지 않고 같은 업무 DB 를 함께 쓴다. 다 되면 기존 것을 이것으로 바꾼다.
+업무를 **대기 / 진행중 / 보고·결정 / 완료** 로 보여 준다. 업무 DB 는 옛 폴더
+(`branup-watcher\data`)의 것을 그대로 쓴다. Ver1(`main`, 8800)은 닫았다 —
+주소는 아파치가 watcher2 로 넘기고(`apache-branup-watcher.conf`), 부팅 작업
+`Watcher-Startup` 은 꺼 둔다. watcher2 가 **주 인스턴스**라 반복 회차 만들기와
+텔레그램을 맡는다(`BRANUP_ROLE` 없음).
 
-| | 기존 | watcher2 |
+| | Ver1 (닫음) | watcher2 |
 |---|---|---|
 | 폴더 | `htdocs\branup\branup-watcher` | `htdocs\branup\branup-watcher2` |
 | 브랜치 | `main` | `watcher2` |
-| API 포트 | 8800 | 8801 |
-| 부팅 작업 | `Watcher-Startup` | `Watcher2-Startup` |
+| API 포트 | ~~8800~~ | 8801 (`127.0.0.1` 에만) |
+| 부팅 작업 | `Watcher-Startup` (사용 안 함) | `Watcher2-Startup` |
 | 업무 DB | `branup-watcher\data` | **같은 것** (형제 폴더) |
+
+**로그인 (2026-12-17).** 화면과 API 모두 서버 프로그램이 대문 로그인과 출입 명단
+(`watcher`)을 확인한 뒤에만 내준다(`access.py`). 일반 직원은 남의 업무를 보기만
+하고, 고치는 규칙은 `permit.py` 에 있다. 포털은 서비스 열쇠(`BRANUP_SERVICE_KEY`
+= 포털의 `WATCHER_SERVICE_KEY`)로 읽기 두 길만 쓴다. 설계는 portal
+`docs/접근권한_설계.md`.
 
 설정은 `deploy\env-defaults.ps1` 이 **폴더 이름을 보고** 정한다. 폴더 이름이
 `branup-watcher2` 면 watcher2, 아니면 기존이다.
@@ -72,10 +81,8 @@ cd branup-watcher2
 그리고 `apache-branup-watcher2.conf` 를 `conf\extra\` 에 두고 `httpd.conf` 끝에
 `Include conf/extra/apache-branup-watcher2.conf` → `httpd -t` → 아파치 재시작.
 
-watcher2 가 하지 **않는** 것: 반복 회차 만들기, 텔레그램 주간리포트·에이전트.
-둘이 함께 만들면 회차가 겹치고 같은 알림이 두 번 간다 — 기존 화면이 맡는다.
-watcher2 에서 바꾸면 기존 화면도 바로 다시 굽고, 기존 화면에서 바꾸면 watcher2 가
-1분 안에 알아채고 다시 굽는다.
+⚠️ **Ver1 8800 을 끈 뒤에** watcher2 를 주 인스턴스로 올린다. 둘 다 주 인스턴스로
+돌면 반복 회차가 두 번 생기고 같은 알림이 두 번 간다.
 
 ## 반복 업무
 
