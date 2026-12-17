@@ -150,3 +150,10 @@ def test_배포가_다른_인스턴스의_API_를_죽이지_않는다():
     """상대경로로 뜬 api_server.py 를 폴더와 상관없이 죽이던 절 — 이제 같은 서버에
     운영 인스턴스가 둘이라, 손으로 띄운 8800 을 watcher2 배포가 죽일 수 있다."""
     assert "-notmatch '[\\\\/][^\\\\/\"]*api_server\\.py'" not in UPDATE
+
+
+def test_pytest_ini_는_영문만_쓴다():
+    # 서버의 pytest 는 이 파일을 윈도우 기본 인코딩(cp949)으로 읽는다.
+    # 한글이 한 글자라도 있으면 시험이 시작도 못 하고 update.ps1 이 배포를 멈춘다.
+    raw = (ROOT / "pytest.ini").read_bytes()
+    assert raw.isascii(), "pytest.ini 에 영문이 아닌 글자가 있습니다"
