@@ -110,6 +110,26 @@ def test_서비스_열쇠(monkeypatch):
     assert access.service_ok(None) is False
 
 
+def test_서비스_열쇠는_요청마다_시스템_값을_읽는다(monkeypatch):
+    """2026-12-18: 두 열쇠(시스템·포털 .env)가 같았는데도 401 이었다. 업무대시보드가
+    **뜰 때의 환경**만 들고 있어서, 열쇠를 바꾸거나 열쇠 없는 창에서 띄우면 다시
+    띄우기 전까지 영영 모른다. 시스템 값을 요청마다 읽으면 띄운 순서와 상관없다."""
+    monkeypatch.setenv("BRANUP_SERVICE_KEY", "old")          # 뜰 때 들고 온 값
+    monkeypatch.setattr(access, "machine_key", lambda: "new")  # 지금 시스템 값
+    assert access.service_ok("new") is True
+    assert access.service_ok("old") is False
+
+
+def test_시스템_값이_없으면_환경변수를_쓴다(monkeypatch):
+    monkeypatch.setattr(access, "machine_key", lambda: "")
+    monkeypatch.setenv("BRANUP_SERVICE_KEY", "k-123")
+    assert access.service_ok("k-123") is True
+
+
+def test_시스템_값을_못_읽어도_올리지_않는다():
+    assert access._registry_value("BRANUP_NO_SUCH_VALUE_8f3a") == ""
+
+
 def test_다른_쿠키가_깨져_있어도_토큰을_찾는다():
     """SimpleCookie 는 못 읽는 쿠키를 만나면 그 뒤를 다 버린다 — 대문(Starlette)은 읽는다."""
     assert access.token('pref={"x":1}; branup_sso=abc') == "abc"

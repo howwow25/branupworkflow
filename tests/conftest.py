@@ -39,6 +39,14 @@ import pytest  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
+def _no_machine_key(monkeypatch):
+    """서비스 열쇠는 시험마다 환경변수로 정한다. 이 PC 의 시스템 환경변수에
+    `BRANUP_SERVICE_KEY` 가 있으면 그 값이 이겨 시험이 PC 마다 달라진다."""
+    import access
+    monkeypatch.setattr(access, "machine_key", lambda: "")
+
+
+@pytest.fixture(autouse=True)
 def _open_gate(request, monkeypatch):
     if request.node.get_closest_marker("real_gate"):
         return

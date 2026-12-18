@@ -141,9 +141,36 @@ def check(cookie_header: Optional[str]) -> Answer:
     return ans
 
 
+_ENV_KEY = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
+
+
+def _registry_value(name: str) -> str:
+    """윈도 **시스템** 환경변수를 레지스트리에서 지금 읽는다. 없거나 못 읽으면 ""."""
+    if os.name != "nt":
+        return ""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _ENV_KEY) as k:
+            value, _ = winreg.QueryValueEx(k, name)
+        return str(value).strip()
+    except OSError:
+        return ""
+
+
+def machine_key() -> str:
+    """서비스 열쇠의 **지금** 시스템 값 (`[Environment]::SetEnvironmentVariable(…,'Machine')`)."""
+    return _registry_value("BRANUP_SERVICE_KEY")
+
+
 def service_ok(key_header: Optional[str]) -> bool:
-    """대문 서버가 실어 보낸 열쇠가 맞나. 설정이 비면 **언제나 아니다.**"""
-    want = os.environ.get("BRANUP_SERVICE_KEY", "").strip()
+    """대문 서버가 실어 보낸 열쇠가 맞나. 설정이 비면 **언제나 아니다.**
+
+    시스템 값을 **요청마다** 읽는다. 2026-12-18 에 시스템 값과 포털 .env 가
+    같았는데도 401 이었다 — 프로세스는 뜰 때의 환경을 평생 들고 가서, 열쇠를
+    바꾸거나 열쇠 없는 창에서 띄우면 다시 띄우기 전까지 영영 모른다. 시스템
+    값이 없을 때(리눅스·시험)만 프로세스 환경변수를 쓴다.
+    """
+    want = machine_key() or os.environ.get("BRANUP_SERVICE_KEY", "").strip()
     if not want or not key_header:
         return False
     return hmac.compare_digest(key_header.strip().encode("utf-8"), want.encode("utf-8"))
