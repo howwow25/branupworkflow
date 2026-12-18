@@ -57,3 +57,13 @@ if ($InstanceName -eq 'branup-watcher2') {
     $DashboardUrl = 'http://toffer.co.kr/branup/branup-watcher/'
 }
 $Port = [int]$env:BRANUP_API_PORT
+
+# ## 서비스 열쇠는 시스템 값을 다시 읽는다 (2026-12-18)
+#
+# 대문(포털)이 업무 목록을 읽을 때 싣는 열쇠다 - 포털 .env 의 WATCHER_SERVICE_KEY 와
+# 같아야 한다. 시스템 환경변수(Machine)에 넣지만, **이미 열려 있던 창은 그 값을
+# 모른다** - 창은 자기가 열릴 때의 환경을 들고 있다. 그 창에서 update.ps1 을 돌려
+# 서버가 열쇠 없이 떴고, 포털의 오늘 계획이 업무를 하나도 못 읽었다.
+# 재부팅 작업은 시스템 값을 읽으므로, 여기서도 같은 값을 읽어 둘을 맞춘다.
+$MachineServiceKey = [Environment]::GetEnvironmentVariable('BRANUP_SERVICE_KEY', 'Machine')
+if ($MachineServiceKey) { $env:BRANUP_SERVICE_KEY = $MachineServiceKey }

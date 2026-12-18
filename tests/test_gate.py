@@ -180,6 +180,17 @@ def test_서비스_열쇠는_두_길만(base, monkeypatch):
                  headers={"X-Branup-Service-Key": "wrong"})[0] == 401
 
 
+def test_서비스_열쇠는_아파치를_거쳐_오면_안_통한다(base, monkeypatch):
+    """대문은 127.0.0.1:8801 로 **바로** 부른다. 아파치(바깥)를 거친 요청에는
+    `X-Forwarded-For` 가 붙고, 손님은 그것을 지울 수 없다. 열쇠가 새어 나가도
+    바깥에서 업무 목록을 받아 갈 수 없게 한다 (2026-12-18: 열쇠 값이 대화
+    기록에 찍혔다)."""
+    monkeypatch.setenv("BRANUP_SERVICE_KEY", "k-123")
+    via_apache = {"X-Branup-Service-Key": "k-123", "X-Forwarded-For": "1.2.3.4"}
+    assert _call(base, "GET", "/api/tasks/list", headers=via_apache)[0] == 401
+    assert _call(base, "GET", "/api/task-events", headers=via_apache)[0] == 401
+
+
 def test_CORS_별표가_없다(base):
     _, headers, _ = _call(base, "GET", "/api/projects", who="staff")
     assert "Access-Control-Allow-Origin" not in headers

@@ -167,3 +167,20 @@ def test_배포_검증은_로그인_없는_요청이_막히면_최신으로_본�
     assert "/api/me" in step
     assert re.search(r"-eq\s+401", step), "401 을 최신 코드로 봐야 합니다"
     assert "task not found" not in step
+
+def test_열쇠는_어느_창에서_띄워도_시스템_값을_읽는다():
+    # 2026-12-18: 열쇠를 시스템 환경변수에 넣은 **그 창**에서 update.ps1 을 돌려
+    # 서버가 열쇠 없이 떴다 — 창은 자기가 열릴 때의 환경을 들고 있다. 포털의 오늘
+    # 계획이 업무를 하나도 못 읽었다. 배포와 재부팅이 같은 값으로 뜨도록
+    # env-defaults.ps1 이 시스템 값을 다시 읽어 넣는다.
+    src = (ROOT / "deploy" / "env-defaults.ps1").read_text(encoding="utf-8")
+    assert "GetEnvironmentVariable('BRANUP_SERVICE_KEY', 'Machine')" in src
+
+
+def test_배포_검증은_포털이_업무를_읽을_수_있는지_본다():
+    # 열쇠가 어긋나면 화면은 멀쩡하고 포털만 조용히 빈다. 배포 끝에서 대문이
+    # 쓰는 그 길(열쇠 + /api/task-events)을 똑같이 불러 본다.
+    src = (ROOT / "update.ps1").read_text(encoding="utf-8")
+    step = src[src.index("[5/5]"):]
+    assert "X-Branup-Service-Key" in step
+    assert "/api/task-events" in step

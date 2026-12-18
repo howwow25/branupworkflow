@@ -283,7 +283,11 @@ class APIHandler(BaseHTTPRequestHandler):
         self.who = None
         path = urlparse(self.path).path
         page = method == "GET" and path in self.PAGE_PATHS
+        # 열쇠는 대문이 127.0.0.1 로 **바로** 부를 때만 통한다. 아파치를 거친
+        # 요청에는 `X-Forwarded-For` 가 붙고 손님은 그것을 지울 수 없다 — 열쇠가
+        # 새어도 바깥에서 업무 목록을 받아 가지 못한다.
         if (method == "GET" and path in self.SERVICE_PATHS
+                and not self.headers.get("X-Forwarded-For")
                 and access.service_ok(self.headers.get("X-Branup-Service-Key"))):
             return True
         try:

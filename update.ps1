@@ -176,6 +176,29 @@ if ($status -eq 401) {
         }
 }
 
+# 대문(포털)이 업무를 읽을 수 있나 — 대문이 쓰는 **그 길**(열쇠 + /api/task-events)
+# 을 똑같이 불러 본다. 읽기만 하는 길이다(/api/tasks/list 는 반복 회차를 채우는
+# 쓰기 부작용이 있어 부르지 않는다). 열쇠가 어긋나면 업무대시보드 화면은 멀쩡하고
+# 포털의 오늘 계획과 업무 알림만 **조용히** 빈다 (2026-12-18).
+if (-not $env:BRANUP_SERVICE_KEY) {
+    Write-Host '  WARNING: 서비스 열쇠(BRANUP_SERVICE_KEY)가 없습니다 — 포털의 오늘 계획이 업무를 못 읽습니다.' -ForegroundColor Red
+    Write-Host "           넣기:  [Environment]::SetEnvironmentVariable('BRANUP_SERVICE_KEY','<포털 WATCHER_SERVICE_KEY 와 같은 값>','Machine')" -ForegroundColor Red
+} else {
+    $keyStatus = 0
+    try {
+        $r = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/api/task-events?limit=1" -TimeoutSec 5 -UseBasicParsing `
+            -Headers @{ 'X-Branup-Service-Key' = $env:BRANUP_SERVICE_KEY }
+        $keyStatus = [int]$r.StatusCode
+    } catch {
+        if ($_.Exception.Response) { $keyStatus = [int]$_.Exception.Response.StatusCode }
+    }
+    if ($keyStatus -eq 200) {
+        Write-Host '  OK: 서비스 열쇠로 업무를 읽을 수 있습니다 (포털 .env 의 WATCHER_SERVICE_KEY 도 같은 값이어야 합니다).' -ForegroundColor Green
+    } else {
+        Write-Host "  WARNING: 서비스 열쇠로 업무를 읽지 못했습니다 ($keyStatus) — 포털의 오늘 계획이 업무를 못 읽습니다." -ForegroundColor Red
+    }
+}
+
 # 여기서 띄운 API 는 이 창이 띄운 것이다. 부팅 작업이 없으면 **재부팅하면 API 가
 # 올라오지 않는다** — 화면은 뜨고 저장만 안 되는 채로 (2026-12-06 사무실 이전 때).
 if (-not (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)) {
