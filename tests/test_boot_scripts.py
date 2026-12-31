@@ -184,3 +184,44 @@ def test_배포_검증은_포털이_업무를_읽을_수_있는지_본다():
     step = src[src.index("[5/5]"):]
     assert "X-Branup-Service-Key" in step
     assert "/api/task-events" in step
+
+def test_로그를_파일로_받아도_서버가_뜬다(tmp_path):
+    """2026-12-30: 정전 뒤 재부팅에서 API 가 5분마다 떴다가 바로 죽어 밤새 503 이었다.
+    부팅 작업은 출력을 파일로 받는데, 한글 윈도의 파일 출력은 cp949 라 시작 안내의
+    이모지를 못 써서 죽었다. 배포는 파일로 받지 않아 멀쩡했다 — 그래서 여기서는
+    부팅 작업과 같은 조건(파일 + cp949)으로 진짜 서버를 띄운다."""
+    import os
+    import socket
+    import subprocess
+    import sys
+    import time
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("PYTHONUTF8", "BRANUP_ROLE", "BRANUP_WEB_DIR", "BRANUP_PEER_DIR")}
+    env.update(PYTHONIOENCODING="cp949", BRANUP_API_PORT=str(port),
+               BRANUP_BIND="127.0.0.1", BRANUP_DATA_DIR=str(tmp_path / "data"))
+    out, err = tmp_path / "api.log", tmp_path / "api.err"
+    with out.open("wb") as o, err.open("wb") as e:
+        p = subprocess.Popen([sys.executable, str(ROOT / "api_server.py")],
+                             cwd=ROOT, env=env, stdout=o, stderr=e)
+        try:
+            up = False
+            for _ in range(75):
+                if p.poll() is not None:
+                    break
+                with socket.socket() as c:
+                    c.settimeout(0.2)
+                    if c.connect_ex(("127.0.0.1", port)) == 0:
+                        up = True
+                        break
+                time.sleep(0.2)
+            time.sleep(0.5)  # 포트를 연 **다음** 안내를 찍다 죽었다
+            alive = p.poll() is None
+        finally:
+            p.kill()
+            p.wait()
+    assert up and alive, err.read_text(encoding="utf-8", errors="replace")
+    assert "API 서버 시작" in out.read_text(encoding="utf-8"), "안내가 로그에 바로 남아야 한다"

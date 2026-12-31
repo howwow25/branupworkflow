@@ -2096,7 +2096,19 @@ class BranupServer(ThreadingHTTPServer):
     allow_reuse_address = (os.name != "nt")
 
 
+def _utf8_output():
+    """로그를 파일로 받을 때 한글 윈도는 cp949 로 쓴다 — 이모지 한 글자에 서버가 죽는다.
+
+    부팅 작업(deploy/start-services.ps1)만 파일로 받아서, 배포 때는 멀쩡하고
+    재부팅한 날만 안 떴다(2026-12-30). 줄마다 내보내 로그도 바로 보이게 한다.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:      # pythonw 로 띄우면 없다
+            stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
+
+
 def main():
+    _utf8_output()
     # 바깥은 Apache 만 통한다 — 0.0.0.0 으로 열면 내부망에서 포트로 바로 붙어 문을 돌아간다.
     bind = os.environ.get("BRANUP_BIND", "127.0.0.1")
     server = BranupServer((bind, PORT), APIHandler)
